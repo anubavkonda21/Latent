@@ -2,6 +2,16 @@
 
 Native Android (Kotlin + Jetpack Compose) port of **Latent — Focus timer and study timelapse app**, bringing the focus camera, honest clock rules, competitive study groups, effort feed, analytics heatmap, and video export studio to Android.
 
+## 📲 Download & Install (Android)
+
+Anyone can download and install the ready-to-use APK directly on Android without building from source:
+
+👉 **[Download Latent.apk (Latest Release)](https://github.com/anubavkonda21/Latent/releases/latest/download/Latent.apk)**
+
+1. Tap the download link above on your Android phone.
+2. Open the downloaded `Latent.apk` file and allow **"Install from unknown sources"** if prompted.
+3. Open **Latent** and sign in with your Google account.
+
 ## Features
 
 - **Focus Camera & Timelapse Engine (`Record`)**
