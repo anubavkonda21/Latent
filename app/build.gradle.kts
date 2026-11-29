@@ -8,7 +8,7 @@ android {
   namespace = "com.example.latent"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.example.latent"
+    applicationId = "com.example.latent.antig"
     minSdk = 26
     targetSdk = 36
     versionCode = 1

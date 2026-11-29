@@ -83,7 +83,7 @@ fun LatentWordmark(
         verticalAlignment = Alignment.Bottom,
     ) {
         Text(
-            text = "Latent",
+            text = "Latent_AntiG",
             fontFamily = GambarinoSerif,
             fontSize = fontSizeSp.sp,
             color = LatentColors.Paper,

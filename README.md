@@ -1,4 +1,4 @@
-# Latent for Android
+# Latent_AntiG
 
 Native Android (Kotlin + Jetpack Compose) port of **Latent — Focus timer and study timelapse app**, bringing the focus camera, honest clock rules, competitive study groups, effort feed, analytics heatmap, and video export studio to Android.
 
