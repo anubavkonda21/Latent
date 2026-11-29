@@ -1,0 +1,46 @@
+# Latent for Android
+
+Native Android (Kotlin + Jetpack Compose) port of **Latent — Focus timer and study timelapse app**, bringing the focus camera, honest clock rules, competitive study groups, effort feed, analytics heatmap, and video export studio to Android.
+
+## Features
+
+- **Focus Camera & Timelapse Engine (`Record`)**
+  - Live CameraX preview with adaptive frame-thinning capture that condenses sessions of any length into a ~10-second storage-friendly timelapse.
+  - **Camera-Off Mode**: pure focus timer canvas without camera recording; locking your phone keeps the timer running.
+  - **3 Timer Modes**: Stopwatch, Goal Timer (`25m` / `50m` / `90m` / `120m`), and Pomodoro (`25/5` or `50/10` focus/break rounds).
+  - **Automatic OLED Screen Dimming**: dims to a low-power `"Tap to wake"` overlay after 12s while recording.
+  - **Honest Clock & Distracting App Blocker**: switching apps pauses the timer immediately (`"You left Latent · session paused at ..."`) with a 15-minute grace window; integrates with `UsageStatsManager` to detect and alert on blocked distracting apps.
+  - **Custom Tags & Per-Session Visibility**: Private, Friends, or Study Group.
+
+- **Compete & Social Accountability (`Compete`)**
+  - **Live Now**: pulsing indicator showing friends currently locked in with real-time ticking session clocks.
+  - **Study Group Race Chart**: cumulative weekly cubic-Bezier race curves across `S M T W T F S` (`#1` highlighted in Butter Gold `#E8C95F`).
+  - **Ranked Leaderboard**: multi-color tag breakdown bars, weekly streaks, and **Nudge** buttons with in-app notification banners.
+  - **Create Study Groups**: start new groups with generated invite codes.
+
+- **Witnessed Effort Feed (`Feed`)**
+  - Scrollable feed of shared timelapse sessions filtered by `All`, `Study group`, or `Friends`.
+  - Looping timelapse playback with Latent sticker overlays, **Kudos** reactions, and **Comments** sheets.
+
+- **Track Your Proof (`Track`)**
+  - **Your Numbers**: `Day`, `Week`, `Month`, and `All time` totals, stacked daily tag bar chart, 9-week consistency heatmap calendar, and weekly streak tracking (`25m/day, 3 days/week`).
+  - **Your History**: profile overview, tag filters, and a 3-column 9:16 timelapse grid.
+
+- **Edit & Share Studio**
+  - 4-tab customization tray: **Stickers** (`Classic`, `Tag + duration`, `Duration + date`, `Duration`, `Tag`, `None`), **Timers** (`Timer`, `Stopwatch`, `Clock`, `Ring`, `None`), **Trim** (range filmstrip), and **Speed** (`0.5×–3.0×`).
+  - **MP4 Export**: hardware-accelerated `MediaCodec` + `MediaMuxer` renderer burning overlays directly into 720×1280 MP4 video for **Save to Movies/Latent** or sharing anywhere via Android `ACTION_SEND`.
+
+## Tech Stack
+
+- Kotlin + Jetpack Compose (Material 3)
+- CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`)
+- `MediaCodec` / `MediaMuxer` native MP4 timelapse export
+- `ProcessLifecycleOwner` + `UsageStatsManager` for app-switch detection & focus shield
+- `kotlinx.serialization` local JSON persistence
+- Bundled typography: **Gambarino**, **Instrument Sans**, and **Commit Mono**
+
+## Build & Run
+
+```bash
+./gradlew assembleDebug testDebugUnitTest
+```

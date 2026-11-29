@@ -1,0 +1,165 @@
+package com.example.latent
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.latent.ui.LatentViewModel
+import com.example.latent.ui.RecordingPhase
+import com.example.latent.ui.screens.CompeteScreen
+import com.example.latent.ui.screens.EditShareStudioScreen
+import com.example.latent.ui.screens.FeedScreen
+import com.example.latent.ui.screens.RecordScreen
+import com.example.latent.ui.screens.SettingsAndBlockerScreen
+import com.example.latent.ui.screens.TrackScreen
+import com.example.latent.ui.theme.InstrumentSans
+import com.example.latent.ui.theme.LatentColors
+
+private enum class LatentTab(val label: String, val icon: ImageVector) {
+    RECORD("Record", Icons.Rounded.FiberManualRecord),
+    COMPETE("Compete", Icons.Rounded.EmojiEvents),
+    FEED("Feed", Icons.Rounded.Home),
+    TRACK("Track", Icons.Rounded.BarChart),
+}
+
+@Composable
+fun MainNavigation(viewModel: LatentViewModel = viewModel()) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    val recorder by viewModel.recorder.collectAsStateWithLifecycle()
+    val studioSession by viewModel.studioSession.collectAsStateWithLifecycle()
+
+    // Honest clock rule: pause immediately when user switches out of Latent
+    DisposableEffect(viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        val processLifecycle = ProcessLifecycleOwner.get().lifecycle
+        processLifecycle.addObserver(observer)
+        onDispose { processLifecycle.removeObserver(observer) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LatentColors.Bg)
+            .statusBarsPadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f)) {
+                when (LatentTab.entries[selectedTab]) {
+                    LatentTab.RECORD -> RecordScreen(
+                        viewModel = viewModel,
+                        onOpenBlockerSettings = { showSettings = true },
+                    )
+                    LatentTab.COMPETE -> CompeteScreen(viewModel = viewModel)
+                    LatentTab.FEED -> FeedScreen(viewModel = viewModel)
+                    LatentTab.TRACK -> TrackScreen(
+                        viewModel = viewModel,
+                        onOpenSettings = { showSettings = true },
+                    )
+                }
+            }
+
+            // Hide bottom bar when dimmed OLED overlay is active
+            if (!(recorder.isDimmed && recorder.phase == RecordingPhase.RECORDING)) {
+                HorizontalDivider(color = LatentColors.Border, thickness = 1.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(LatentColors.Bg)
+                        .navigationBarsPadding()
+                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LatentTab.entries.forEachIndexed { idx, tab ->
+                        val active = selectedTab == idx
+                        val tint = when {
+                            active && tab == LatentTab.RECORD && recorder.phase == RecordingPhase.RECORDING -> LatentColors.Recording
+                            active -> LatentColors.Accent
+                            else -> LatentColors.Text3
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedTab = idx }
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            Text(
+                                text = tab.label,
+                                fontFamily = InstrumentSans,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = if (active) LatentColors.Paper else LatentColors.Text3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSettings) {
+            SettingsAndBlockerScreen(
+                viewModel = viewModel,
+                onClose = { showSettings = false },
+            )
+        }
+
+        studioSession?.let { session ->
+            EditShareStudioScreen(
+                session = session,
+                viewModel = viewModel,
+                onClose = { viewModel.closeStudio() },
+            )
+        }
+    }
+}
