@@ -304,6 +304,56 @@ class LatentRepository(private val context: Context) {
         }
     }
 
+    /** Delete a session owned by the current user from local state, Firestore user doc, and group feed. */
+    fun deleteSession(session: FocusSession) {
+        val uid = activeUid ?: return
+
+        // 1. Remove from local state
+        updateAndPersist { st ->
+            val updatedSessions = st.sessions.filter { it.id != session.id }
+            st.copy(
+                sessions = updatedSessions,
+                streakWeeks = computeWeeklyStreak(updatedSessions),
+            )
+        }
+        rebuildCombinedFeed()
+
+        // 2. Remove from Firestore
+        scope.launch {
+            try {
+                // Delete from user's sessions subcollection
+                db.collection("users").document(uid)
+                    .collection("sessions").document(session.id)
+                    .delete()
+                    .await()
+
+                // Update streak on user doc
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "streakWeeks" to _state.value.streakWeeks,
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                        )
+                    )
+
+                // Delete from group feed if it was shared to a group
+                val gid = session.groupId
+                if (!gid.isNullOrBlank()) {
+                    db.collection("groups").document(gid)
+                        .collection("feed").document(session.id)
+                        .delete()
+                        .await()
+                }
+
+                // Update group member stats
+                if (_state.value.groupIds.isNotEmpty()) {
+                    syncMyGroupMemberStats(uid)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun toggleKudos(session: FocusSession) {
         val uid = activeUid ?: return
         val currentlyLiked = session.kudosUids.contains(uid) || session.hasUserKudos

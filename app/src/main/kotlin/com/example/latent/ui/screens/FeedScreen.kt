@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -71,8 +74,11 @@ fun FeedScreen(
     modifier: Modifier = Modifier,
 ) {
     val allFeed by viewModel.feedSessions.collectAsStateWithLifecycle()
+    val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val currentUserUid = persisted.uid
     var filter by remember { mutableStateOf(FeedFilter.ALL) }
     var commentsTarget by remember { mutableStateOf<FocusSession?>(null) }
+    var deleteTarget by remember { mutableStateOf<FocusSession?>(null) }
 
     val visibleSessions = remember(allFeed, filter) {
         allFeed.filter {
@@ -158,9 +164,11 @@ fun FeedScreen(
             items(visibleSessions, key = { it.id }) { session ->
                 FeedSessionCard(
                     session = session,
+                    isOwned = session.userUid == currentUserUid,
                     onToggleKudos = { viewModel.repository.toggleKudos(session) },
                     onOpenComments = { commentsTarget = session },
                     onOpenStudio = { viewModel.openStudio(session) },
+                    onDelete = { deleteTarget = session },
                 )
             }
         }
@@ -176,14 +184,45 @@ fun FeedScreen(
             onDismiss = { commentsTarget = null },
         )
     }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = LatentColors.Surface,
+            titleContentColor = LatentColors.Paper,
+            textContentColor = LatentColors.Text2,
+            title = { Text("Delete session?", fontFamily = GambarinoSerif, fontSize = 22.sp) },
+            text = {
+                Text(
+                    "This will permanently remove this ${target.tag} session (${Formatters.formatHoursMinutes((target.durationSeconds / 60).coerceAtLeast(1))}) from your history and feed. This can't be undone.",
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.repository.deleteSession(target)
+                    deleteTarget = null
+                }) {
+                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel", color = LatentColors.Paper)
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun FeedSessionCard(
     session: FocusSession,
+    isOwned: Boolean,
     onToggleKudos: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenStudio: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(26.dp),
@@ -320,6 +359,24 @@ private fun FeedSessionCard(
                 }
 
                 Spacer(Modifier.weight(1f))
+
+                if (isOwned) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF3A1E1E)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete session",
+                            tint = Color(0xFFFF6B6B),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
 
                 IconButton(
                     onClick = onOpenStudio,
