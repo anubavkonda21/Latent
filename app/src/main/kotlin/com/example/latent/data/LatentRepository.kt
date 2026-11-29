@@ -14,15 +14,29 @@ import com.example.latent.model.StickerStyle
 import com.example.latent.model.StudyGroup
 import com.example.latent.model.TagHourSlice
 import com.example.latent.model.TimerOverlayStyle
+import com.example.latent.model.defaultBlockedApps
+import com.example.latent.model.defaultTags
 import com.example.latent.util.Formatters
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
 
 class LatentRepository(private val context: Context) {
@@ -33,56 +47,130 @@ class LatentRepository(private val context: Context) {
         encodeDefaults = true
     }
 
-    private val stateFile = File(context.filesDir, "latent_state_v1.json")
+    private val db = Firebase.firestore
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _state = MutableStateFlow(loadInitialState())
+    private var activeUid: String? = null
+    private var userDocReg: ListenerRegistration? = null
+    private var sessionsReg: ListenerRegistration? = null
+    private var nudgesReg: ListenerRegistration? = null
+    private val groupRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
+    private val feedByGroup = mutableMapOf<String, List<FocusSession>>()
+
+    private val _state = MutableStateFlow(LatentPersistedState())
     val state: StateFlow<LatentPersistedState> = _state.asStateFlow()
 
-    private val _liveFriends = MutableStateFlow(seedLiveFriends())
+    private val _feedSessions = MutableStateFlow<List<FocusSession>>(emptyList())
+    val feedSessions: StateFlow<List<FocusSession>> = _feedSessions.asStateFlow()
+
+    private val _liveFriends = MutableStateFlow<List<FriendLiveStatus>>(emptyList())
     val liveFriends: StateFlow<List<FriendLiveStatus>> = _liveFriends.asStateFlow()
 
-    private val _activeNudge = MutableStateFlow<NudgeNotification?>(
-        NudgeNotification(
-            id = "init-nudge",
-            senderHandle = "malcolm",
-            message = "malcolm nudged you to lock in",
-            timeLabel = "now",
-        )
-    )
+    private val _activeNudge = MutableStateFlow<NudgeNotification?>(null)
     val activeNudge: StateFlow<NudgeNotification?> = _activeNudge.asStateFlow()
 
-    // Base 9-week (63-day) historical effort hours matching trylatent.co heatmap, plus live user sessions on today
-    val historicalHeatmapHours: List<Float> = listOf(
-        0f, 0f, 1.07f, 5.87f, 0f, 10.11f, 3.91f,
-        5.9f, 8.64f, 4.09f, 8.91f, 2.6f, 7.59f, 2.19f,
-        7.47f, 9.99f, 3.16f, 3.48f, 5.36f, 0f, 0.41f,
-        1.9f, 3.78f, 1.87f, 2.6f, 0f, 2.66f, 0.79f,
-        3.92f, 1.97f, 0.46f, 3.0f, 3.45f, 5.51f, 6.23f,
-        6.4f, 3.22f, 5.47f, 4.13f, 2.08f, 4.69f, 1.41f,
-        6.17f, 7.32f, 5.33f, 1.1f, 6.66f, 3.37f, 3.48f,
-        8.91f, 2.08f, 2.27f, 1.06f, 6.29f, 2.08f, 0.68f,
-        1.5f, 4.68f, 0.55f, 5.25f, 8.91f, 6.9f, 1.66f,
-    )
+    fun bindUser(user: FirebaseUser?) {
+        val nextUid = user?.uid
+        if (nextUid == activeUid && nextUid != null) return
+
+        clearListeners()
+        activeUid = nextUid
+        feedByGroup.clear()
+        _feedSessions.value = emptyList()
+        _liveFriends.value = emptyList()
+        _activeNudge.value = null
+
+        if (user == null) {
+            _state.value = LatentPersistedState()
+            return
+        }
+
+        val uid = user.uid
+        val defaultHandle = deriveHandle(user)
+        val displayName = user.displayName.orEmpty()
+        val email = user.email.orEmpty()
+        val photoUrl = user.photoUrl?.toString().orEmpty()
+
+        // 1. Load user's isolated local cache (or start with a clean blank canvas)
+        val localCached = loadLocalUserState(uid) ?: LatentPersistedState.blankForUser(
+            uid = uid,
+            handle = defaultHandle,
+            displayName = displayName,
+            email = email,
+            photoUrl = photoUrl,
+        )
+        _state.value = localCached
+        persistLocalState(uid, localCached)
+        rebuildCombinedFeed()
+
+        // 2. Ensure remote Firestore user doc exists and start real-time listeners
+        scope.launch {
+            ensureUserDocumentExists(user, localCached)
+        }
+        startUserListeners(uid)
+    }
 
     fun timelapseDirFor(sessionId: String): File {
-        return File(context.filesDir, "timelapses/$sessionId").apply { mkdirs() }
+        val uidFolder = activeUid ?: "anon"
+        return File(context.filesDir, "timelapses/$uidFolder/$sessionId").apply { mkdirs() }
     }
 
     fun tickLiveFriends() {
-        _liveFriends.update { list ->
-            list.map { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+        val groups = _state.value.groups
+        val now = System.currentTimeMillis()
+        val liveList = groups
+            .flatMap { it.members }
+            .filter { !it.isCurrentUser && it.isLive && it.liveStartedAtMillis != null }
+            .distinctBy { it.uid }
+            .map { m ->
+                val elapsed = ((now - (m.liveStartedAtMillis ?: now)) / 1000L).toInt().coerceAtLeast(0)
+                FriendLiveStatus(
+                    uid = m.uid,
+                    handle = m.handle,
+                    avatarColorHex = m.avatarColorHex,
+                    tag = m.liveTag ?: "Focus",
+                    elapsedSeconds = elapsed,
+                    isCameraOn = true,
+                )
+            }
+        _liveFriends.value = liveList
+    }
+
+    fun setLiveRecordingStatus(isLive: Boolean, tag: String?, startedAtMillis: Long?) {
+        val uid = activeUid ?: return
+        val groupIds = _state.value.groupIds
+        groupIds.forEach { gid ->
+            db.collection("groups").document(gid)
+                .collection("members").document(uid)
+                .set(
+                    mapOf(
+                        "uid" to uid,
+                        "handle" to _state.value.userHandle,
+                        "isLive" to isLive,
+                        "liveTag" to tag,
+                        "liveStartedAtMillis" to startedAtMillis,
+                    ),
+                    SetOptions.merge(),
+                )
         }
     }
 
     fun dismissNudge() {
+        val uid = activeUid
+        val nudge = _activeNudge.value
         _activeNudge.value = null
+        if (uid != null && nudge != null && nudge.id.isNotBlank()) {
+            db.collection("users").document(uid)
+                .collection("nudges").document(nudge.id)
+                .update("read", true)
+        }
     }
 
-    fun triggerIncomingNudge(fromHandle: String) {
+    fun showTransientBanner(senderHandle: String, message: String) {
         _activeNudge.value = NudgeNotification(
-            id = UUID.randomUUID().toString(),
-            senderHandle = fromHandle,
-            message = "$fromHandle nudged you to lock in",
+            id = "",
+            senderHandle = senderHandle,
+            message = message,
             timeLabel = "now",
         )
     }
@@ -96,10 +184,14 @@ class LatentRepository(private val context: Context) {
         framePaths: List<String>,
         caption: String = "",
     ): FocusSession {
+        val uid = activeUid.orEmpty()
         val id = "usr-${UUID.randomUUID().toString().take(8)}"
         val current = _state.value
+        val activeGroupId = current.activeGroupId.takeIf { it.isNotBlank() }
+
         val session = FocusSession(
             id = id,
+            userUid = uid,
             userHandle = current.userHandle,
             avatarColorHex = current.userAvatarColorHex,
             tag = tag.name,
@@ -112,45 +204,48 @@ class LatentRepository(private val context: Context) {
             framePaths = framePaths,
             syntheticSceneSeed = (startedAtMillis % 6).toInt(),
             caption = caption,
+            groupId = if (visibility == SessionVisibility.GROUP) activeGroupId else null,
+            createdAtMillis = System.currentTimeMillis(),
         )
 
-        val addedHours = durationSeconds / 3600f
-        val dayIndex = todayWeekDayIndex()
-
         updateAndPersist { st ->
-            val updatedGroups = st.groups.map { group ->
-                val hasMe = group.members.any { it.isCurrentUser }
-                if (!hasMe) group
-                else {
-                    val updatedMembers = group.members.map { member ->
-                        if (!member.isCurrentUser) member
-                        else {
-                            val newDays = member.dailyHours.toMutableList()
-                            if (dayIndex in newDays.indices) {
-                                newDays[dayIndex] = newDays[dayIndex] + addedHours
-                            }
-                            val existingSlice = member.tagBreakdown.find { it.tag == tag.name }
-                            val newSlices = if (existingSlice != null) {
-                                member.tagBreakdown.map {
-                                    if (it.tag == tag.name) it.copy(hours = it.hours + addedHours) else it
-                                }
-                            } else {
-                                member.tagBreakdown + TagHourSlice(tag.name, addedHours, tag.colorHex)
-                            }
-                            member.copy(
-                                dailyHours = newDays,
-                                tagBreakdown = newSlices,
-                                activeToday = true,
+            val updatedSessions = listOf(session) + st.sessions
+            val streak = computeWeeklyStreak(updatedSessions)
+            st.copy(
+                sessions = updatedSessions,
+                streakWeeks = streak,
+            )
+        }
+        rebuildCombinedFeed()
+
+        if (uid.isNotBlank()) {
+            scope.launch {
+                try {
+                    db.collection("users").document(uid)
+                        .collection("sessions").document(session.id)
+                        .set(sessionToFirestoreMap(session, uid))
+                        .await()
+
+                    db.collection("users").document(uid)
+                        .update(
+                            mapOf(
+                                "streakWeeks" to _state.value.streakWeeks,
+                                "updatedAtMillis" to System.currentTimeMillis(),
                             )
-                        }
+                        )
+
+                    if (visibility == SessionVisibility.GROUP && current.groupIds.isNotEmpty()) {
+                        syncMyGroupMemberStats(uid)
+                        val targetGroupId = activeGroupId ?: current.groupIds.first()
+                        db.collection("groups").document(targetGroupId)
+                            .collection("feed").document(session.id)
+                            .set(sessionToGroupFeedMap(session, uid))
+                    } else {
+                        setLiveRecordingStatus(false, null, null)
                     }
-                    group.copy(members = updatedMembers)
+                } catch (_: Exception) {
                 }
             }
-            st.copy(
-                sessions = listOf(session) + st.sessions,
-                groups = updatedGroups,
-            )
         }
         return session
     }
@@ -182,60 +277,138 @@ class LatentRepository(private val context: Context) {
                 }
             )
         }
+        rebuildCombinedFeed()
+
+        val uid = activeUid ?: return
+        val updated = _state.value.sessions.find { it.id == sessionId } ?: return
+        scope.launch {
+            try {
+                db.collection("users").document(uid)
+                    .collection("sessions").document(sessionId)
+                    .set(sessionToFirestoreMap(updated, uid), SetOptions.merge())
+
+                val gid = updated.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
+                if (gid != null) {
+                    if (visibility == SessionVisibility.GROUP) {
+                        db.collection("groups").document(gid)
+                            .collection("feed").document(sessionId)
+                            .set(sessionToGroupFeedMap(updated, uid), SetOptions.merge())
+                    } else {
+                        db.collection("groups").document(gid)
+                            .collection("feed").document(sessionId)
+                            .delete()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
-    fun toggleKudos(sessionId: String) {
+    fun toggleKudos(session: FocusSession) {
+        val uid = activeUid ?: return
+        val currentlyLiked = session.kudosUids.contains(uid) || session.hasUserKudos
+        val nextUids = if (currentlyLiked) {
+            session.kudosUids - uid
+        } else {
+            (session.kudosUids + uid).distinct()
+        }
+
+        // Update local copy if owned
         updateAndPersist { st ->
             st.copy(
                 sessions = st.sessions.map { s ->
-                    if (s.id == sessionId) {
-                        val nextHas = !s.hasUserKudos
-                        val nextCount = if (nextHas) s.kudosCount + 1 else (s.kudosCount - 1).coerceAtLeast(0)
-                        s.copy(hasUserKudos = nextHas, kudosCount = nextCount)
+                    if (s.id == session.id) {
+                        s.copy(
+                            kudosUids = nextUids,
+                            hasUserKudos = !currentlyLiked,
+                            kudosCount = nextUids.size,
+                        )
                     } else s
                 }
             )
         }
+        rebuildCombinedFeed()
+
+        val gid = session.groupId ?: return
+        db.collection("groups").document(gid)
+            .collection("feed").document(session.id)
+            .update("kudosUids", nextUids)
     }
 
-    fun addComment(sessionId: String, text: String) {
+    fun addComment(session: FocusSession, text: String) {
+        val uid = activeUid ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val handle = _state.value.userHandle
         val comment = SessionComment(
             id = UUID.randomUUID().toString().take(8),
+            authorUid = uid,
             authorHandle = handle,
             text = trimmed,
             timestampLabel = "just now",
         )
+
+        val nextComments = session.comments + comment
         updateAndPersist { st ->
             st.copy(
                 sessions = st.sessions.map { s ->
-                    if (s.id == sessionId) s.copy(comments = s.comments + comment) else s
+                    if (s.id == session.id) s.copy(comments = nextComments) else s
                 }
             )
         }
+        rebuildCombinedFeed()
+
+        val gid = session.groupId ?: return
+        val commentsPayload = nextComments.map {
+            mapOf(
+                "id" to it.id,
+                "authorUid" to it.authorUid,
+                "authorHandle" to it.authorHandle,
+                "text" to it.text,
+                "timestampLabel" to it.timestampLabel,
+            )
+        }
+        db.collection("groups").document(gid)
+            .collection("feed").document(session.id)
+            .update("comments", commentsPayload)
     }
 
-    fun nudgeCompetitor(groupId: String, targetHandle: String) {
+    fun nudgeCompetitor(groupId: String, target: CompetitorMember) {
+        val uid = activeUid ?: return
+        val myHandle = _state.value.userHandle
         updateAndPersist { st ->
             st.copy(
                 groups = st.groups.map { g ->
                     if (g.id != groupId) g
                     else g.copy(
                         members = g.members.map { m ->
-                            if (m.handle == targetHandle) m.copy(nudgedToday = true) else m
+                            if (m.uid == target.uid) m.copy(nudgedToday = true) else m
                         }
                     )
                 }
             )
         }
-        _activeNudge.value = NudgeNotification(
-            id = UUID.randomUUID().toString(),
-            senderHandle = _state.value.userHandle,
-            message = "You nudged @$targetHandle to lock in",
-            timeLabel = "now",
-        )
+        showTransientBanner(myHandle, "You nudged @${target.handle} to lock in")
+
+        if (target.uid.isNotBlank() && target.uid != uid) {
+            val nudgeId = UUID.randomUUID().toString().take(12)
+            db.collection("users").document(target.uid)
+                .collection("nudges").document(nudgeId)
+                .set(
+                    mapOf(
+                        "id" to nudgeId,
+                        "senderUid" to uid,
+                        "senderHandle" to myHandle,
+                        "message" to "$myHandle nudged you to lock in",
+                        "timeLabel" to "now",
+                        "createdAtMillis" to System.currentTimeMillis(),
+                        "read" to false,
+                    )
+                )
+            db.collection("groups").document(groupId)
+                .collection("members").document(target.uid)
+                .update("nudgedToday", true)
+        }
     }
 
     fun selectGroup(groupId: String) {
@@ -243,48 +416,121 @@ class LatentRepository(private val context: Context) {
     }
 
     fun createStudyGroup(name: String) {
+        val uid = activeUid ?: return
         val clean = name.trim()
         if (clean.isEmpty()) return
+
         val st = _state.value
-        val code = clean.take(3).uppercase() + "-" + (100..999).random()
-        val meMember = st.groups.firstOrNull()?.members?.find { it.isCurrentUser }
-            ?: CompetitorMember(
-                handle = st.userHandle,
-                avatarColorHex = st.userAvatarColorHex,
-                dailyHours = listOf(1.2f, 2.0f, 1.8f, 2.5f, 3.0f, 2.1f, 1.4f),
-                tagBreakdown = listOf(TagHourSlice("Coding", 9.0f, 0xFFC2A24E), TagHourSlice("Studying", 5.0f, 0xFF85977A)),
-                streakWeeks = 4,
-                isCurrentUser = true,
-            )
+        val code = (clean.filter { it.isLetterOrDigit() }.take(3).ifEmpty { "LAT" }.uppercase(Locale.US)) +
+            "-" + (100..999).random()
+        val groupId = "grp-${UUID.randomUUID().toString().take(8)}"
+        val now = System.currentTimeMillis()
+
+        val meMember = buildMyMemberSnapshot(uid, st)
         val newGroup = StudyGroup(
-            id = "grp-${UUID.randomUUID().toString().take(6)}",
+            id = groupId,
             name = clean,
-            dateRangeLabel = "THIS WEEK · CODE $code",
+            dateRangeLabel = "THIS WEEK",
             inviteCode = code,
-            members = listOf(
-                meMember,
-                CompetitorMember(
-                    handle = "eddie",
-                    avatarColorHex = 0xFFC0705A,
-                    dailyHours = listOf(1.1f, 2.4f, 1.5f, 2.2f, 1.8f, 1.0f, 0.8f),
-                    tagBreakdown = listOf(TagHourSlice("Building", 8.2f, 0xFF87A75E), TagHourSlice("Coding", 2.6f, 0xFFC2A24E)),
-                    streakWeeks = 7,
-                ),
-                CompetitorMember(
-                    handle = "chloe",
-                    avatarColorHex = 0xFFA86597,
-                    dailyHours = listOf(0.8f, 1.6f, 2.1f, 1.4f, 2.0f, 0.9f, 0f),
-                    tagBreakdown = listOf(TagHourSlice("Academics", 5.8f, 0xFFC0705A), TagHourSlice("Other", 3.0f, 0xFF8E7BA6)),
-                    streakWeeks = 5,
-                    activeToday = false,
-                ),
-            ),
+            ownerUid = uid,
+            memberUids = listOf(uid),
+            createdAtMillis = now,
+            members = listOf(meMember),
         )
-        updateAndPersist { it.copy(groups = listOf(newGroup) + it.groups, activeGroupId = newGroup.id) }
+
+        updateAndPersist { cur ->
+            val nextGroupIds = (cur.groupIds + groupId).distinct()
+            cur.copy(
+                groups = listOf(newGroup) + cur.groups,
+                groupIds = nextGroupIds,
+                activeGroupId = groupId,
+            )
+        }
+
+        scope.launch {
+            try {
+                db.collection("groups").document(groupId)
+                    .set(
+                        mapOf(
+                            "id" to groupId,
+                            "name" to clean,
+                            "dateRangeLabel" to "THIS WEEK",
+                            "inviteCode" to code,
+                            "ownerUid" to uid,
+                            "memberUids" to listOf(uid),
+                            "createdAtMillis" to now,
+                        )
+                    )
+                    .await()
+
+                db.collection("groups").document(groupId)
+                    .collection("members").document(uid)
+                    .set(memberToFirestoreMap(meMember))
+                    .await()
+
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "groupIds" to _state.value.groupIds,
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                        )
+                    )
+                ensureGroupListeners(_state.value.groupIds)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun joinStudyGroupByCode(rawCode: String): Result<String> {
+        val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length < 3) return Result.failure(IllegalArgumentException("Enter a valid invite code"))
+
+        return runCatching {
+            val snap = db.collection("groups")
+                .whereEqualTo("inviteCode", code)
+                .limit(1)
+                .get()
+                .await()
+
+            val doc = snap.documents.firstOrNull()
+                ?: error("No study group found with invite code $code")
+            val groupId = doc.id
+            val groupName = doc.getString("name") ?: "Study group"
+
+            val existingMembers = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            if (!existingMembers.contains(uid)) {
+                db.collection("groups").document(groupId)
+                    .update("memberUids", FieldValue.arrayUnion(uid))
+                    .await()
+            }
+
+            val meMember = buildMyMemberSnapshot(uid, _state.value)
+            db.collection("groups").document(groupId)
+                .collection("members").document(uid)
+                .set(memberToFirestoreMap(meMember))
+                .await()
+
+            val nextGroupIds = (_state.value.groupIds + groupId).distinct()
+            updateAndPersist { cur ->
+                cur.copy(groupIds = nextGroupIds, activeGroupId = groupId)
+            }
+
+            db.collection("users").document(uid)
+                .update(
+                    mapOf(
+                        "groupIds" to nextGroupIds,
+                        "updatedAtMillis" to System.currentTimeMillis(),
+                    )
+                )
+            ensureGroupListeners(nextGroupIds)
+            groupName
+        }
     }
 
     fun selectTag(tagName: String) {
         updateAndPersist { it.copy(selectedTagName = tagName) }
+        syncUserSettingsToCloud()
     }
 
     fun addCustomTag(name: String, colorHex: Long) {
@@ -300,10 +546,12 @@ class LatentRepository(private val context: Context) {
                 )
             }
         }
+        syncUserSettingsToCloud()
     }
 
     fun selectVisibility(visibility: SessionVisibility) {
         updateAndPersist { it.copy(selectedVisibility = visibility) }
+        syncUserSettingsToCloud()
     }
 
     fun updateSettings(
@@ -316,7 +564,8 @@ class LatentRepository(private val context: Context) {
         appBlockerEnabled: Boolean? = null,
     ) {
         updateAndPersist { st ->
-            val newHandle = userHandle?.trim()?.lowercase()?.replace("@", "")?.ifEmpty { st.userHandle } ?: st.userHandle
+            val newHandle = userHandle?.trim()?.lowercase()?.replace("@", "")
+                ?.take(40)?.ifEmpty { st.userHandle } ?: st.userHandle
             st.copy(
                 userHandle = newHandle,
                 goalMinutes = goalMinutes ?: st.goalMinutes,
@@ -325,12 +574,12 @@ class LatentRepository(private val context: Context) {
                 autoDimEnabled = autoDimEnabled ?: st.autoDimEnabled,
                 pauseOnAppSwitch = pauseOnAppSwitch ?: st.pauseOnAppSwitch,
                 appBlockerEnabled = appBlockerEnabled ?: st.appBlockerEnabled,
-                groups = if (newHandle != st.userHandle) {
-                    st.groups.map { g ->
-                        g.copy(members = g.members.map { m -> if (m.isCurrentUser) m.copy(handle = newHandle) else m })
-                    }
-                } else st.groups,
             )
+        }
+        syncUserSettingsToCloud()
+        val uid = activeUid
+        if (uid != null && _state.value.groupIds.isNotEmpty()) {
+            scope.launch { syncMyGroupMemberStats(uid) }
         }
     }
 
@@ -346,301 +595,523 @@ class LatentRepository(private val context: Context) {
             }
             st.copy(blockedApps = updated)
         }
+        syncUserSettingsToCloud()
     }
 
-    fun todayWeekDayIndex(): Int {
-        // 0 = Sun, 1 = Mon ... 6 = Sat
-        return (Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+    fun computeHeatmapHours(sessions: List<FocusSession>): List<Float> {
+        val cells = MutableList(63) { 0f }
+        val todayCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        // Align grid so the bottom row ends on Saturday of current week
+        val todayDow = todayCal.get(Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
+        val endOfGridCal = (todayCal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_YEAR, 6 - todayDow)
+        }
+        val endDayMs = endOfGridCal.timeInMillis
+
+        sessions.forEach { s ->
+            val sCal = Calendar.getInstance().apply {
+                timeInMillis = s.startedAtMillis
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val diffDays = ((endDayMs - sCal.timeInMillis) / 86_400_000L).toInt()
+            val index = 62 - diffDays
+            if (index in 0..62) {
+                cells[index] = cells[index] + (s.durationSeconds / 3600f)
+            }
+        }
+        return cells
     }
 
-    private fun updateAndPersist(transform: (LatentPersistedState) -> LatentPersistedState) {
-        val next = transform(_state.value)
-        _state.value = next
-        persistState(next)
+    fun computeWeeklyStreak(sessions: List<FocusSession>): Int {
+        if (sessions.isEmpty()) return 0
+        val heat = computeHeatmapHours(sessions)
+        val weeks = heat.chunked(7).asReversed() // newest week first
+        var streak = 0
+        for (week in weeks) {
+            val qualifiedDays = week.count { it * 60f >= 25f }
+            if (qualifiedDays >= 3) {
+                streak++
+            } else {
+                break
+            }
+        }
+        return streak
     }
 
-    private fun persistState(state: LatentPersistedState) {
+    private fun startUserListeners(uid: String) {
+        userDocReg = db.collection("users").document(uid)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) return@addSnapshotListener
+                val handle = snap.getString("handle")
+                val goal = snap.getLong("goalMinutes")?.toInt()
+                val pomFocus = snap.getLong("pomodoroFocusMinutes")?.toInt()
+                val pomBreak = snap.getLong("pomodoroBreakMinutes")?.toInt()
+                val autoDim = snap.getBoolean("autoDimEnabled")
+                val pauseSwitch = snap.getBoolean("pauseOnAppSwitch")
+                val blockerOn = snap.getBoolean("appBlockerEnabled")
+                val selectedTag = snap.getString("selectedTagName")
+                val selectedVis = snap.getString("selectedVisibility")
+                    ?.let { runCatching { SessionVisibility.valueOf(it) }.getOrNull() }
+                val groupIds = (snap.get("groupIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+                val tags = (snap.get("tags") as? List<*>)?.mapNotNull { item ->
+                    val m = item as? Map<*, *> ?: return@mapNotNull null
+                    val n = m["name"] as? String ?: return@mapNotNull null
+                    val c = (m["colorHex"] as? Number)?.toLong() ?: 0xFFC2A24E
+                    FocusTag(n, c)
+                }
+
+                val blocked = (snap.get("blockedApps") as? List<*>)?.mapNotNull { item ->
+                    val m = item as? Map<*, *> ?: return@mapNotNull null
+                    val pkg = m["packageName"] as? String ?: return@mapNotNull null
+                    val app = m["appName"] as? String ?: pkg
+                    val isBlk = m["isBlocked"] as? Boolean ?: false
+                    BlockedAppConfig(pkg, app, isBlk)
+                }
+
+                updateAndPersist { st ->
+                    st.copy(
+                        userHandle = handle ?: st.userHandle,
+                        goalMinutes = goal ?: st.goalMinutes,
+                        pomodoroFocusMinutes = pomFocus ?: st.pomodoroFocusMinutes,
+                        pomodoroBreakMinutes = pomBreak ?: st.pomodoroBreakMinutes,
+                        autoDimEnabled = autoDim ?: st.autoDimEnabled,
+                        pauseOnAppSwitch = pauseSwitch ?: st.pauseOnAppSwitch,
+                        appBlockerEnabled = blockerOn ?: st.appBlockerEnabled,
+                        selectedTagName = selectedTag ?: st.selectedTagName,
+                        selectedVisibility = selectedVis ?: st.selectedVisibility,
+                        tags = if (!tags.isNullOrEmpty()) tags else st.tags,
+                        blockedApps = if (!blocked.isNullOrEmpty()) blocked else st.blockedApps,
+                        groupIds = groupIds,
+                        activeGroupId = st.activeGroupId.ifBlank { groupIds.firstOrNull().orEmpty() },
+                    )
+                }
+                ensureGroupListeners(groupIds)
+            }
+
+        sessionsReg = db.collection("users").document(uid).collection("sessions")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                val localById = _state.value.sessions.associateBy { it.id }
+                val remoteSessions = snap.documents.mapNotNull { doc ->
+                    val id = doc.getString("id") ?: doc.id
+                    val existing = localById[id]
+                    val vis = doc.getString("visibility")
+                        ?.let { runCatching { SessionVisibility.valueOf(it) }.getOrNull() }
+                        ?: SessionVisibility.GROUP
+                    val stkr = doc.getString("stickerStyle")
+                        ?.let { runCatching { StickerStyle.valueOf(it) }.getOrNull() }
+                        ?: StickerStyle.CLASSIC
+                    val tmr = doc.getString("timerOverlayStyle")
+                        ?.let { runCatching { TimerOverlayStyle.valueOf(it) }.getOrNull() }
+                        ?: TimerOverlayStyle.NONE
+
+                    FocusSession(
+                        id = id,
+                        userUid = doc.getString("userUid") ?: uid,
+                        userHandle = doc.getString("userHandle") ?: _state.value.userHandle,
+                        avatarColorHex = doc.getLong("avatarColorHex") ?: _state.value.userAvatarColorHex,
+                        tag = doc.getString("tag") ?: "Focus",
+                        tagColorHex = doc.getLong("tagColorHex") ?: 0xFFC2A24E,
+                        durationSeconds = (doc.getLong("durationSeconds") ?: 0L).toInt(),
+                        startedAtMillis = doc.getLong("startedAtMillis") ?: 0L,
+                        dateLabel = doc.getString("dateLabel") ?: "",
+                        visibility = vis,
+                        isCameraOn = doc.getBoolean("isCameraOn") ?: true,
+                        framePaths = existing?.framePaths ?: emptyList(),
+                        syntheticSceneSeed = (doc.getLong("syntheticSceneSeed") ?: 0L).toInt(),
+                        stickerStyle = stkr,
+                        timerOverlayStyle = tmr,
+                        trimStartFrac = (doc.getDouble("trimStartFrac") ?: 0.0).toFloat(),
+                        trimEndFrac = (doc.getDouble("trimEndFrac") ?: 1.0).toFloat(),
+                        playbackSpeed = (doc.getDouble("playbackSpeed") ?: 1.0).toFloat(),
+                        caption = doc.getString("caption") ?: "",
+                        createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
+                    )
+                }.sortedByDescending { it.startedAtMillis }
+
+                updateAndPersist { st ->
+                    val merged = if (remoteSessions.isNotEmpty() || !snap.metadata.isFromCache) {
+                        // Keep any just-created local session not yet in snapshot
+                        val remoteIds = remoteSessions.map { it.id }.toSet()
+                        val unsyncedLocal = st.sessions.filter { !remoteIds.contains(it.id) }
+                        (unsyncedLocal + remoteSessions).sortedByDescending { it.startedAtMillis }
+                    } else {
+                        st.sessions
+                    }
+                    st.copy(
+                        sessions = merged,
+                        streakWeeks = computeWeeklyStreak(merged),
+                    )
+                }
+                rebuildCombinedFeed()
+            }
+
+        nudgesReg = db.collection("users").document(uid).collection("nudges")
+            .whereEqualTo("read", false)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                val latest = snap.documents
+                    .sortedByDescending { it.getLong("createdAtMillis") ?: 0L }
+                    .firstOrNull() ?: return@addSnapshotListener
+                _activeNudge.value = NudgeNotification(
+                    id = latest.id,
+                    senderUid = latest.getString("senderUid") ?: "",
+                    senderHandle = latest.getString("senderHandle") ?: "",
+                    message = latest.getString("message") ?: "Someone nudged you to lock in",
+                    timeLabel = latest.getString("timeLabel") ?: "now",
+                )
+            }
+    }
+
+    private fun ensureGroupListeners(groupIds: List<String>) {
+        val removed = groupRegs.keys - groupIds.toSet()
+        removed.forEach { gid ->
+            groupRegs.remove(gid)?.forEach { it.remove() }
+            feedByGroup.remove(gid)
+        }
+        groupIds.forEach { gid ->
+            if (groupRegs.containsKey(gid)) return@forEach
+            val regs = mutableListOf<ListenerRegistration>()
+
+            regs += db.collection("groups").document(gid)
+                .addSnapshotListener { snap, _ ->
+                    if (snap == null || !snap.exists()) return@addSnapshotListener
+                    val group = StudyGroup(
+                        id = snap.getString("id") ?: snap.id,
+                        name = snap.getString("name") ?: "Study group",
+                        dateRangeLabel = snap.getString("dateRangeLabel") ?: "THIS WEEK",
+                        inviteCode = snap.getString("inviteCode") ?: "",
+                        ownerUid = snap.getString("ownerUid") ?: "",
+                        memberUids = (snap.get("memberUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                        createdAtMillis = snap.getLong("createdAtMillis") ?: 0L,
+                        members = _state.value.groups.find { it.id == gid }?.members ?: emptyList(),
+                    )
+                    updateAndPersist { st ->
+                        val others = st.groups.filterNot { it.id == gid }
+                        st.copy(groups = (others + group).sortedBy { it.createdAtMillis })
+                    }
+                }
+
+            regs += db.collection("groups").document(gid).collection("members")
+                .addSnapshotListener { snap, _ ->
+                    if (snap == null) return@addSnapshotListener
+                    val uid = activeUid
+                    val members = snap.documents.map { doc ->
+                        val memberUid = doc.getString("uid") ?: doc.id
+                        val daily = (doc.get("dailyHours") as? List<*>)?.map { (it as? Number)?.toFloat() ?: 0f }
+                            ?: List(7) { 0f }
+                        val slices = (doc.get("tagBreakdown") as? List<*>)?.mapNotNull { raw ->
+                            val m = raw as? Map<*, *> ?: return@mapNotNull null
+                            TagHourSlice(
+                                tag = m["tag"] as? String ?: "Focus",
+                                hours = (m["hours"] as? Number)?.toFloat() ?: 0f,
+                                colorHex = (m["colorHex"] as? Number)?.toLong() ?: 0xFFC2A24E,
+                            )
+                        } ?: emptyList()
+
+                        CompetitorMember(
+                            uid = memberUid,
+                            handle = doc.getString("handle") ?: "user",
+                            avatarColorHex = doc.getLong("avatarColorHex") ?: 0xFFE8C95F,
+                            dailyHours = if (daily.size == 7) daily else List(7) { daily.getOrElse(it) { 0f } },
+                            tagBreakdown = slices,
+                            streakWeeks = (doc.getLong("streakWeeks") ?: 0L).toInt(),
+                            nudgedToday = doc.getBoolean("nudgedToday") ?: false,
+                            isCurrentUser = memberUid == uid,
+                            activeToday = doc.getBoolean("activeToday") ?: false,
+                            isLive = doc.getBoolean("isLive") ?: false,
+                            liveTag = doc.getString("liveTag"),
+                            liveStartedAtMillis = doc.getLong("liveStartedAtMillis"),
+                        )
+                    }
+                    updateAndPersist { st ->
+                        st.copy(
+                            groups = st.groups.map { g ->
+                                if (g.id == gid) g.copy(members = members) else g
+                            }
+                        )
+                    }
+                    tickLiveFriends()
+                }
+
+            regs += db.collection("groups").document(gid).collection("feed")
+                .addSnapshotListener { snap, _ ->
+                    if (snap == null) return@addSnapshotListener
+                    val uid = activeUid.orEmpty()
+                    val posts = snap.documents.map { doc ->
+                        val kudosUids = (doc.get("kudosUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        val comments = (doc.get("comments") as? List<*>)?.mapNotNull { raw ->
+                            val m = raw as? Map<*, *> ?: return@mapNotNull null
+                            SessionComment(
+                                id = m["id"] as? String ?: "",
+                                authorUid = m["authorUid"] as? String ?: "",
+                                authorHandle = m["authorHandle"] as? String ?: "user",
+                                text = m["text"] as? String ?: "",
+                                timestampLabel = m["timestampLabel"] as? String ?: "",
+                            )
+                        } ?: emptyList()
+
+                        FocusSession(
+                            id = doc.getString("id") ?: doc.id,
+                            userUid = doc.getString("authorUid") ?: "",
+                            userHandle = doc.getString("userHandle") ?: "user",
+                            avatarColorHex = doc.getLong("avatarColorHex") ?: 0xFFC2A24E,
+                            tag = doc.getString("tag") ?: "Focus",
+                            tagColorHex = doc.getLong("tagColorHex") ?: 0xFFC2A24E,
+                            durationSeconds = (doc.getLong("durationSeconds") ?: 0L).toInt(),
+                            startedAtMillis = doc.getLong("startedAtMillis") ?: 0L,
+                            dateLabel = doc.getString("dateLabel") ?: "",
+                            visibility = SessionVisibility.GROUP,
+                            stickerStyle = doc.getString("stickerStyle")
+                                ?.let { runCatching { StickerStyle.valueOf(it) }.getOrNull() }
+                                ?: StickerStyle.CLASSIC,
+                            timerOverlayStyle = doc.getString("timerOverlayStyle")
+                                ?.let { runCatching { TimerOverlayStyle.valueOf(it) }.getOrNull() }
+                                ?: TimerOverlayStyle.NONE,
+                            caption = doc.getString("caption") ?: "",
+                            kudosUids = kudosUids,
+                            kudosCount = kudosUids.size,
+                            hasUserKudos = kudosUids.contains(uid),
+                            comments = comments,
+                            groupId = gid,
+                        )
+                    }
+                    feedByGroup[gid] = posts
+                    rebuildCombinedFeed()
+                }
+
+            groupRegs[gid] = regs
+        }
+    }
+
+    private fun rebuildCombinedFeed() {
+        val localShared = _state.value.sessions.filter { it.visibility != SessionVisibility.PRIVATE }
+        val groupShared = feedByGroup.values.flatten()
+        val mergedById = linkedMapOf<String, FocusSession>()
+        // Group feed holds shared kudos/comments metadata; merge with local frames if owned
+        val localById = localShared.associateBy { it.id }
+        groupShared.forEach { g ->
+            val local = localById[g.id]
+            mergedById[g.id] = if (local != null) g.copy(framePaths = local.framePaths) else g
+        }
+        localShared.forEach { l ->
+            if (!mergedById.containsKey(l.id)) mergedById[l.id] = l
+        }
+        _feedSessions.value = mergedById.values.sortedByDescending { it.startedAtMillis }
+    }
+
+    private suspend fun ensureUserDocumentExists(user: FirebaseUser, initial: LatentPersistedState) {
         try {
-            stateFile.writeText(json.encodeToString(state))
+            val ref = db.collection("users").document(user.uid)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                ref.set(userStateToFirestoreMap(initial)).await()
+            }
         } catch (_: Exception) {
         }
     }
 
-    private fun loadInitialState(): LatentPersistedState {
-        if (stateFile.exists()) {
+    private fun syncUserSettingsToCloud() {
+        val uid = activeUid ?: return
+        val st = _state.value
+        scope.launch {
             try {
-                val parsed = json.decodeFromString<LatentPersistedState>(stateFile.readText())
-                if (parsed.groups.isNotEmpty()) return parsed
+                db.collection("users").document(uid)
+                    .set(userStateToFirestoreMap(st), SetOptions.merge())
             } catch (_: Exception) {
             }
         }
-        return seedInitialState().also { persistState(it) }
     }
 
-    private fun seedLiveFriends(): List<FriendLiveStatus> = listOf(
-        FriendLiveStatus("rjho", 0xFFC0705A, "Academics", 56 * 60 + 12, isCameraOn = true),
-        FriendLiveStatus("krabbykai", 0xFF85977A, "Studying", 1 * 3600 + 32 * 60 + 6, isCameraOn = true),
-        FriendLiveStatus("sydney", 0xFFC2A24E, "IMMUN 201", 18 * 60 + 41, isCameraOn = true),
+    private suspend fun syncMyGroupMemberStats(uid: String) {
+        val st = _state.value
+        val me = buildMyMemberSnapshot(uid, st)
+        val payload = memberToFirestoreMap(me)
+        st.groupIds.forEach { gid ->
+            try {
+                db.collection("groups").document(gid)
+                    .collection("members").document(uid)
+                    .set(payload, SetOptions.merge())
+                    .await()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun buildMyMemberSnapshot(uid: String, st: LatentPersistedState): CompetitorMember {
+        val weekCal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val weekStartMs = weekCal.timeInMillis
+        val weekSessions = st.sessions.filter { it.startedAtMillis >= weekStartMs }
+
+        val daily = MutableList(7) { 0f }
+        val tagHours = linkedMapOf<String, Pair<Float, Long>>()
+        weekSessions.forEach { s ->
+            val cal = Calendar.getInstance().apply { timeInMillis = s.startedAtMillis }
+            val dayIdx = (cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+            val hrs = s.durationSeconds / 3600f
+            daily[dayIdx] = daily[dayIdx] + hrs
+            val prev = tagHours[s.tag]
+            tagHours[s.tag] = ((prev?.first ?: 0f) + hrs) to s.tagColorHex
+        }
+
+        val todayIdx = (Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+        return CompetitorMember(
+            uid = uid,
+            handle = st.userHandle,
+            avatarColorHex = st.userAvatarColorHex,
+            dailyHours = daily,
+            tagBreakdown = tagHours.entries.map { TagHourSlice(it.key, it.value.first, it.value.second) },
+            streakWeeks = st.streakWeeks,
+            isCurrentUser = true,
+            activeToday = daily[todayIdx] > 0f,
+            isLive = false,
+        )
+    }
+
+    private fun userStateToFirestoreMap(st: LatentPersistedState): Map<String, Any?> = mapOf(
+        "uid" to st.uid,
+        "handle" to st.userHandle.take(40).ifBlank { "user" },
+        "displayName" to st.displayName.take(80),
+        "email" to st.email,
+        "photoUrl" to st.photoUrl,
+        "avatarColorHex" to st.userAvatarColorHex,
+        "goalMinutes" to st.goalMinutes.coerceIn(1, 1440),
+        "pomodoroFocusMinutes" to st.pomodoroFocusMinutes.coerceIn(1, 240),
+        "pomodoroBreakMinutes" to st.pomodoroBreakMinutes.coerceIn(1, 120),
+        "autoDimEnabled" to st.autoDimEnabled,
+        "pauseOnAppSwitch" to st.pauseOnAppSwitch,
+        "appBlockerEnabled" to st.appBlockerEnabled,
+        "selectedTagName" to st.selectedTagName.take(40),
+        "selectedVisibility" to st.selectedVisibility.name,
+        "tags" to st.tags.take(50).map { mapOf("name" to it.name, "colorHex" to it.colorHex) },
+        "blockedApps" to st.blockedApps.take(100).map {
+            mapOf("packageName" to it.packageName, "appName" to it.appName, "isBlocked" to it.isBlocked)
+        },
+        "groupIds" to st.groupIds.take(50),
+        "streakWeeks" to st.streakWeeks.coerceIn(0, 1000),
+        "createdAtMillis" to st.createdAtMillis,
+        "updatedAtMillis" to System.currentTimeMillis(),
     )
 
-    private fun seedInitialState(): LatentPersistedState {
-        val now = System.currentTimeMillis()
-        val seededSessions = listOf(
-            FocusSession(
-                id = "seed-eddie-1",
-                userHandle = "eddie",
-                avatarColorHex = 0xFFC0705A,
-                tag = "Building Latent",
-                tagColorHex = 0xFF87A75E,
-                durationSeconds = 2 * 3600 + 51 * 60,
-                startedAtMillis = now - 2 * 3600_000L,
-                dateLabel = "TODAY · 8:42 PM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 0,
-                kudosCount = 14,
-                comments = listOf(
-                    SessionComment("c1", "malcolm", "Clean build sprint 🔥", "1h ago"),
-                    SessionComment("c2", "sydney", "Let's gooo", "45m ago"),
-                ),
-                caption = "Shipped the race chart animation and timer overlay.",
-            ),
-            FocusSession(
-                id = "seed-rjho-1",
-                userHandle = "rjho",
-                avatarColorHex = 0xFFC0705A,
-                tag = "Academics",
-                tagColorHex = 0xFFC0705A,
-                durationSeconds = 3 * 3600 + 25 * 60,
-                startedAtMillis = now - 5 * 3600_000L,
-                dateLabel = "TODAY · 5:14 PM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 1,
-                kudosCount = 19,
-                comments = listOf(
-                    SessionComment("c3", "krabbykai", "3h+ without touching your phone is crazy", "3h ago"),
-                ),
-                caption = "Deep problem set session, phone stayed face-down.",
-            ),
-            FocusSession(
-                id = "seed-chloe-1",
-                userHandle = "chloe",
-                avatarColorHex = 0xFFA86597,
-                tag = "math",
-                tagColorHex = 0xFFA86597,
-                durationSeconds = 4 * 3600 + 7 * 60,
-                startedAtMillis = now - 14 * 3600_000L,
-                dateLabel = "YESTERDAY · 9:30 PM",
-                visibility = SessionVisibility.FRIENDS,
-                syntheticSceneSeed = 2,
-                kudosCount = 24,
-                comments = emptyList(),
-                caption = "Linear algebra review before midterm.",
-            ),
-            FocusSession(
-                id = "seed-krabbykai-1",
-                userHandle = "krabbykai",
-                avatarColorHex = 0xFF85977A,
-                tag = "Coding",
-                tagColorHex = 0xFFC2A24E,
-                durationSeconds = 5 * 3600 + 0 * 60,
-                startedAtMillis = now - 26 * 3600_000L,
-                dateLabel = "2D AGO · 11:37 PM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 3,
-                kudosCount = 31,
-                comments = listOf(
-                    SessionComment("c4", "you", "5 hours straight?!", "1d ago"),
-                ),
-                caption = "Compiler lab + unit tests.",
-            ),
-            FocusSession(
-                id = "seed-sydney-1",
-                userHandle = "sydney",
-                avatarColorHex = 0xFFC2A24E,
-                tag = "IMM 703A",
-                tagColorHex = 0xFF658BA8,
-                durationSeconds = 3 * 3600 + 0 * 60,
-                startedAtMillis = now - 36 * 3600_000L,
-                dateLabel = "2D AGO · 7:18 PM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 4,
-                kudosCount = 17,
-                comments = emptyList(),
-            ),
-            FocusSession(
-                id = "seed-you-1",
-                userHandle = "you",
-                avatarColorHex = 0xFFE8C95F,
-                tag = "Coding",
-                tagColorHex = 0xFFC2A24E,
-                durationSeconds = 1 * 3600 + 48 * 60,
-                startedAtMillis = now - 10 * 3600_000L,
-                dateLabel = "TODAY · 11:20 AM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 5,
-                kudosCount = 8,
-                comments = listOf(
-                    SessionComment("c5", "eddie", "Welcome to the Android lock-in!", "4h ago"),
-                ),
-                caption = "Morning deep work block.",
-            ),
-            FocusSession(
-                id = "seed-you-2",
-                userHandle = "you",
-                avatarColorHex = 0xFFE8C95F,
-                tag = "Studying",
-                tagColorHex = 0xFF85977A,
-                durationSeconds = 2 * 3600 + 15 * 60,
-                startedAtMillis = now - 30 * 3600_000L,
-                dateLabel = "YESTERDAY · 4:05 PM",
-                visibility = SessionVisibility.GROUP,
-                syntheticSceneSeed = 1,
-                kudosCount = 11,
-                comments = emptyList(),
-            ),
-            FocusSession(
-                id = "seed-you-3",
-                userHandle = "you",
-                avatarColorHex = 0xFFE8C95F,
-                tag = "Academics",
-                tagColorHex = 0xFFC0705A,
-                durationSeconds = 1 * 3600 + 25 * 60,
-                startedAtMillis = now - 54 * 3600_000L,
-                dateLabel = "3D AGO · 8:15 PM",
-                visibility = SessionVisibility.PRIVATE,
-                syntheticSceneSeed = 2,
-                kudosCount = 0,
-                comments = emptyList(),
-            ),
-        )
+    private fun sessionToFirestoreMap(s: FocusSession, uid: String): Map<String, Any> = mapOf(
+        "id" to s.id,
+        "userUid" to uid,
+        "userHandle" to s.userHandle.take(40),
+        "avatarColorHex" to s.avatarColorHex,
+        "tag" to s.tag.take(40),
+        "tagColorHex" to s.tagColorHex,
+        "durationSeconds" to s.durationSeconds.coerceIn(0, 604800),
+        "startedAtMillis" to s.startedAtMillis,
+        "dateLabel" to s.dateLabel.take(64),
+        "visibility" to s.visibility.name,
+        "isCameraOn" to s.isCameraOn,
+        "syntheticSceneSeed" to s.syntheticSceneSeed.coerceAtLeast(0),
+        "stickerStyle" to s.stickerStyle.name,
+        "timerOverlayStyle" to s.timerOverlayStyle.name,
+        "trimStartFrac" to s.trimStartFrac.toDouble(),
+        "trimEndFrac" to s.trimEndFrac.toDouble(),
+        "playbackSpeed" to s.playbackSpeed.toDouble(),
+        "caption" to s.caption.take(500),
+        "createdAtMillis" to s.createdAtMillis,
+    )
 
-        val studyGroup = StudyGroup(
-            id = "study-group",
-            name = "Study group",
-            dateRangeLabel = "THIS WEEK",
-            inviteCode = "LAT-703",
-            members = listOf(
-                CompetitorMember(
-                    handle = "rjho",
-                    avatarColorHex = 0xFFC0705A,
-                    dailyHours = listOf(1.5f, 4.68f, 0f, 5.25f, 8.91f, 6.9f, 5.66f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Academics", 19.36f, 0xFFC0705A),
-                        TagHourSlice("Content", 8.59f, 0xFFA86597),
-                        TagHourSlice("Other", 4.95f, 0xFF8E7BA6),
-                    ),
-                    streakWeeks = 9,
-                    activeToday = true,
-                ),
-                CompetitorMember(
-                    handle = "krabbykai",
-                    avatarColorHex = 0xFF85977A,
-                    dailyHours = listOf(3.08f, 4.66f, 5.17f, 3.87f, 3.04f, 2.71f, 5.36f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Studying", 13.67f, 0xFF85977A),
-                        TagHourSlice("Writing", 8.28f, 0xFFA06C8A),
-                        TagHourSlice("Coding", 5.94f, 0xFFC2A24E),
-                    ),
-                    streakWeeks = 11,
-                    activeToday = true,
-                ),
-                CompetitorMember(
-                    handle = "sydney",
-                    avatarColorHex = 0xFFC2A24E,
-                    dailyHours = listOf(7.15f, 3.15f, 0f, 2.54f, 1.95f, 6.86f, 2.17f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("IMMUN 201", 11.53f, 0xFFC2A24E),
-                        TagHourSlice("IMM 703A", 8.53f, 0xFFB0925C),
-                        TagHourSlice("HTGAA", 3.76f, 0xFF87A75E),
-                    ),
-                    streakWeeks = 8,
-                    activeToday = true,
-                ),
-                CompetitorMember(
-                    handle = "malcolm",
-                    avatarColorHex = 0xFF658BA8,
-                    dailyHours = listOf(0.75f, 4.18f, 3.42f, 1.96f, 0.5f, 2.64f, 1.25f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Building", 14.7f, 0xFF87A75E),
-                    ),
-                    streakWeeks = 6,
-                    activeToday = true,
-                ),
-                CompetitorMember(
-                    handle = "you",
-                    avatarColorHex = 0xFFE8C95F,
-                    dailyHours = listOf(1.2f, 1.8f, 0.9f, 1.4f, 2.25f, 1.8f, 0.5f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Coding", 4.8f, 0xFFC2A24E),
-                        TagHourSlice("Studying", 3.25f, 0xFF85977A),
-                        TagHourSlice("Academics", 1.8f, 0xFFC0705A),
-                    ),
-                    streakWeeks = 4,
-                    isCurrentUser = true,
-                    activeToday = true,
-                ),
-                CompetitorMember(
-                    handle = "rosie",
-                    avatarColorHex = 0xFF8E7BA6,
-                    dailyHours = listOf(1.32f, 1.18f, 0.9f, 0.66f, 2.01f, 0f, 0f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Heart", 2.67f, 0xFF6598A8),
-                        TagHourSlice("Writer", 2.08f, 0xFFC2A24E),
-                        TagHourSlice("Student", 1.32f, 0xFF7165A8),
-                    ),
-                    streakWeeks = 3,
-                    activeToday = false,
-                ),
-            ),
-        )
+    private fun sessionToGroupFeedMap(s: FocusSession, uid: String): Map<String, Any> = mapOf(
+        "id" to s.id,
+        "authorUid" to uid,
+        "userHandle" to s.userHandle.take(40),
+        "avatarColorHex" to s.avatarColorHex,
+        "tag" to s.tag.take(40),
+        "tagColorHex" to s.tagColorHex,
+        "durationSeconds" to s.durationSeconds.coerceIn(0, 604800),
+        "startedAtMillis" to s.startedAtMillis,
+        "dateLabel" to s.dateLabel.take(64),
+        "stickerStyle" to s.stickerStyle.name,
+        "timerOverlayStyle" to s.timerOverlayStyle.name,
+        "caption" to s.caption.take(500),
+        "kudosUids" to s.kudosUids,
+        "comments" to s.comments.map {
+            mapOf(
+                "id" to it.id,
+                "authorUid" to it.authorUid,
+                "authorHandle" to it.authorHandle,
+                "text" to it.text,
+                "timestampLabel" to it.timestampLabel,
+            )
+        },
+    )
 
-        val buildersGroup = StudyGroup(
-            id = "cs-builders",
-            name = "CS & Builders",
-            dateRangeLabel = "THIS WEEK",
-            inviteCode = "BLD-404",
-            members = listOf(
-                CompetitorMember(
-                    handle = "eddie",
-                    avatarColorHex = 0xFFC0705A,
-                    dailyHours = listOf(2.1f, 3.8f, 4.2f, 3.0f, 5.1f, 4.4f, 2.9f),
-                    tagBreakdown = listOf(TagHourSlice("Building", 18.0f, 0xFF87A75E), TagHourSlice("Coding", 7.5f, 0xFFC2A24E)),
-                    streakWeeks = 10,
-                ),
-                CompetitorMember(
-                    handle = "philan_jin",
-                    avatarColorHex = 0xFFA86597,
-                    dailyHours = listOf(1.4f, 2.9f, 3.3f, 2.2f, 4.0f, 3.1f, 1.8f),
-                    tagBreakdown = listOf(TagHourSlice("Coding", 12.1f, 0xFFC2A24E), TagHourSlice("Other", 6.6f, 0xFF8E7BA6)),
-                    streakWeeks = 6,
-                ),
-                CompetitorMember(
-                    handle = "you",
-                    avatarColorHex = 0xFFE8C95F,
-                    dailyHours = listOf(1.2f, 1.8f, 0.9f, 1.4f, 2.25f, 1.8f, 0.5f),
-                    tagBreakdown = listOf(
-                        TagHourSlice("Coding", 4.8f, 0xFFC2A24E),
-                        TagHourSlice("Studying", 3.25f, 0xFF85977A),
-                        TagHourSlice("Academics", 1.8f, 0xFFC0705A),
-                    ),
-                    streakWeeks = 4,
-                    isCurrentUser = true,
-                ),
-                CompetitorMember(
-                    handle = "landon",
-                    avatarColorHex = 0xFF658BA8,
-                    dailyHours = listOf(0.5f, 1.4f, 1.1f, 0.8f, 1.9f, 0f, 0f),
-                    tagBreakdown = listOf(TagHourSlice("Math", 4.2f, 0xFFC0705A), TagHourSlice("Other", 1.5f, 0xFF8E7BA6)),
-                    streakWeeks = 2,
-                    activeToday = false,
-                ),
-            ),
-        )
+    private fun memberToFirestoreMap(m: CompetitorMember): Map<String, Any?> = mapOf(
+        "uid" to m.uid,
+        "handle" to m.handle.take(40),
+        "avatarColorHex" to m.avatarColorHex,
+        "dailyHours" to m.dailyHours.map { it.toDouble() },
+        "tagBreakdown" to m.tagBreakdown.map {
+            mapOf("tag" to it.tag, "hours" to it.hours.toDouble(), "colorHex" to it.colorHex)
+        },
+        "streakWeeks" to m.streakWeeks.coerceIn(0, 1000),
+        "activeToday" to m.activeToday,
+        "isLive" to m.isLive,
+        "liveTag" to m.liveTag,
+        "liveStartedAtMillis" to m.liveStartedAtMillis,
+        "nudgedToday" to m.nudgedToday,
+    )
 
-        return LatentPersistedState(
-            sessions = seededSessions,
-            groups = listOf(studyGroup, buildersGroup),
-            activeGroupId = studyGroup.id,
-        )
+    private fun updateAndPersist(transform: (LatentPersistedState) -> LatentPersistedState) {
+        val next = transform(_state.value)
+        _state.value = next
+        val uid = activeUid ?: return
+        persistLocalState(uid, next)
+    }
+
+    private fun userStateFile(uid: String): File {
+        val dir = File(context.filesDir, "users/$uid").apply { mkdirs() }
+        return File(dir, "latent_state_v1.json")
+    }
+
+    private fun persistLocalState(uid: String, state: LatentPersistedState) {
+        try {
+            userStateFile(uid).writeText(json.encodeToString(state))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadLocalUserState(uid: String): LatentPersistedState? {
+        val file = userStateFile(uid)
+        if (!file.exists()) return null
+        return try {
+            json.decodeFromString<LatentPersistedState>(file.readText())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun clearListeners() {
+        userDocReg?.remove(); userDocReg = null
+        sessionsReg?.remove(); sessionsReg = null
+        nudgesReg?.remove(); nudgesReg = null
+        groupRegs.values.flatten().forEach { it.remove() }
+        groupRegs.clear()
+    }
+
+    private fun deriveHandle(user: FirebaseUser): String {
+        val emailPrefix = user.email?.substringBefore("@").orEmpty()
+        val raw = emailPrefix.ifBlank { user.displayName ?: "user" }
+        val clean = raw.lowercase(Locale.US).replace(Regex("[^a-z0-9._]"), "")
+        return clean.take(24).ifBlank { "user${user.uid.take(4)}" }
     }
 }

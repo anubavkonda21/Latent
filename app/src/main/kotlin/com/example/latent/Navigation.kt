@@ -1,7 +1,6 @@
 package com.example.latent
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +43,7 @@ import com.example.latent.ui.RecordingPhase
 import com.example.latent.ui.screens.CompeteScreen
 import com.example.latent.ui.screens.EditShareStudioScreen
 import com.example.latent.ui.screens.FeedScreen
+import com.example.latent.ui.screens.LoginScreen
 import com.example.latent.ui.screens.RecordScreen
 import com.example.latent.ui.screens.SettingsAndBlockerScreen
 import com.example.latent.ui.screens.TrackScreen
@@ -59,8 +59,21 @@ private enum class LatentTab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun MainNavigation(viewModel: LatentViewModel = viewModel()) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var showSettings by remember { mutableStateOf(false) }
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val isSigningIn by viewModel.isSigningIn.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+
+    if (currentUser == null) {
+        LoginScreen(
+            isSigningIn = isSigningIn,
+            errorMessage = authError,
+            onSignInClick = { activityCtx -> viewModel.signInWithGoogle(activityCtx) },
+        )
+        return
+    }
+
+    var selectedTab by remember(currentUser?.uid) { mutableIntStateOf(0) }
+    var showSettings by remember(currentUser?.uid) { mutableStateOf(false) }
 
     val recorder by viewModel.recorder.collectAsStateWithLifecycle()
     val studioSession by viewModel.studioSession.collectAsStateWithLifecycle()

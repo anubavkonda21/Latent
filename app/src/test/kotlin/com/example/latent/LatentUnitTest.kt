@@ -1,9 +1,11 @@
 package com.example.latent
 
 import com.example.latent.model.CompetitorMember
+import com.example.latent.model.LatentPersistedState
 import com.example.latent.model.TagHourSlice
 import com.example.latent.util.Formatters
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LatentUnitTest {
@@ -31,5 +33,20 @@ class LatentUnitTest {
             streakWeeks = 9,
         )
         assertEquals(32.0f, member.totalHours, 0.001f)
+    }
+
+    @Test
+    fun blankForUser_startsWithEmptyCanvas() {
+        val state = LatentPersistedState.blankForUser(
+            uid = "uid-123",
+            handle = "anubav",
+            displayName = "Anubav",
+            email = "anubav@example.com",
+            photoUrl = "",
+        )
+        assertEquals("uid-123", state.uid)
+        assertTrue(state.sessions.isEmpty())
+        assertTrue(state.groups.isEmpty())
+        assertEquals(0, state.streakWeeks)
     }
 }

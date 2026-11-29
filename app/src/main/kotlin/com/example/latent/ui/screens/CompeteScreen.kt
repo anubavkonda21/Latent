@@ -1,5 +1,6 @@
 package com.example.latent.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -34,12 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -61,8 +64,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,23 +91,26 @@ fun CompeteScreen(
     viewModel: LatentViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
     val liveFriends by viewModel.liveFriends.collectAsStateWithLifecycle()
     val recorder by viewModel.recorder.collectAsStateWithLifecycle()
     val activeNudge by viewModel.activeNudge.collectAsStateWithLifecycle()
 
     var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showJoinGroupSheet by remember { mutableStateOf(false) }
 
     val activeGroup = remember(persisted.groups, persisted.activeGroupId) {
-        persisted.groups.find { it.id == persisted.activeGroupId } ?: persisted.groups.first()
+        persisted.groups.find { it.id == persisted.activeGroupId } ?: persisted.groups.firstOrNull()
     }
     val rankedMembers = remember(activeGroup) {
-        activeGroup.members.sortedByDescending { it.totalHours }
+        activeGroup?.members?.sortedByDescending { it.totalHours } ?: emptyList()
     }
     val combinedLive = remember(liveFriends, recorder, persisted) {
         if (recorder.phase == RecordingPhase.RECORDING) {
             listOf(
                 FriendLiveStatus(
+                    uid = persisted.uid,
                     handle = persisted.userHandle,
                     avatarColorHex = persisted.userAvatarColorHex,
                     tag = persisted.selectedTagName,
@@ -150,7 +158,7 @@ fun CompeteScreen(
             LiveNowCard(liveUsers = combinedLive)
         }
 
-        // Group switcher row
+        // Group switcher & actions row
         item {
             Row(
                 modifier = Modifier
@@ -160,7 +168,7 @@ fun CompeteScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 persisted.groups.forEach { grp ->
-                    val selected = grp.id == activeGroup.id
+                    val selected = grp.id == activeGroup?.id
                     Surface(
                         shape = CircleShape,
                         color = if (selected) LatentColors.Paper else LatentColors.Surface,
@@ -209,22 +217,106 @@ fun CompeteScreen(
                         )
                     }
                 }
+                Surface(
+                    shape = CircleShape,
+                    color = LatentColors.Surface,
+                    modifier = Modifier
+                        .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                        .clickable { showJoinGroupSheet = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GroupAdd,
+                            contentDescription = null,
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Join code",
+                            fontFamily = InstrumentSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = LatentColors.Paper,
+                        )
+                    }
+                }
             }
         }
 
-        // Study Group Race & Ranked Leaderboard Card
-        item {
-            StudyGroupCompetitionCard(
-                group = activeGroup,
-                rankedMembers = rankedMembers,
-                onCopyInvite = {
-                    clipboard.setText(AnnotatedString(activeGroup.inviteCode))
-                    viewModel.repository.triggerIncomingNudge("invite ${activeGroup.inviteCode} copied —")
-                },
-                onNudge = { member ->
-                    viewModel.repository.nudgeCompetitor(activeGroup.id, member.handle)
-                },
-            )
+        if (activeGroup == null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = LatentColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, LatentColors.Border, RoundedCornerShape(28.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "No study groups yet",
+                            fontFamily = GambarinoSerif,
+                            fontSize = 26.sp,
+                            color = LatentColors.Paper,
+                        )
+                        Text(
+                            text = "Create a group to generate an invite code or join a friend's group to race weekly focus hours together.",
+                            fontSize = 14.sp,
+                            color = LatentColors.Text2,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = { showCreateGroupSheet = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = LatentColors.Accent,
+                                    contentColor = LatentColors.OnAccent,
+                                ),
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Create group", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { showJoinGroupSheet = true },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Join code", color = LatentColors.Paper, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                StudyGroupCompetitionCard(
+                    group = activeGroup,
+                    rankedMembers = rankedMembers,
+                    onCopyInvite = {
+                        clipboard.setText(AnnotatedString(activeGroup.inviteCode))
+                        viewModel.repository.showTransientBanner(
+                            persisted.userHandle,
+                            "Invite code ${activeGroup.inviteCode} copied",
+                        )
+                    },
+                    onNudge = { member ->
+                        viewModel.repository.nudgeCompetitor(activeGroup.id, member)
+                    },
+                )
+            }
         }
 
         item { Spacer(Modifier.height(12.dp)) }
@@ -237,6 +329,22 @@ fun CompeteScreen(
                 showCreateGroupSheet = false
             },
             onDismiss = { showCreateGroupSheet = false },
+        )
+    }
+
+    if (showJoinGroupSheet) {
+        JoinGroupSheet(
+            onJoin = { code ->
+                viewModel.joinStudyGroupByCode(code) { res ->
+                    res.onSuccess { groupName ->
+                        Toast.makeText(context, "Joined $groupName", Toast.LENGTH_SHORT).show()
+                        showJoinGroupSheet = false
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Could not join group", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onDismiss = { showJoinGroupSheet = false },
         )
     }
 }
@@ -270,7 +378,10 @@ private fun LiveNowCard(liveUsers: List<FriendLiveStatus>) {
                     modifier = Modifier
                         .size(9.dp)
                         .clip(CircleShape)
-                        .background(LatentColors.Recording.copy(alpha = pulseAlpha))
+                        .background(
+                            if (liveUsers.isNotEmpty()) LatentColors.Recording.copy(alpha = pulseAlpha)
+                            else LatentColors.Text3
+                        )
                 )
                 Spacer(Modifier.width(9.dp))
                 Text(
@@ -288,47 +399,55 @@ private fun LiveNowCard(liveUsers: List<FriendLiveStatus>) {
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(liveUsers, key = { it.handle }) { friend ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = LatentColors.Control,
-                        modifier = Modifier.border(1.dp, LatentColors.Border, RoundedCornerShape(16.dp)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            if (liveUsers.isEmpty()) {
+                Text(
+                    text = "Nobody in your groups is recording right now. Start a session on Record to show up live.",
+                    fontSize = 13.sp,
+                    color = LatentColors.Text3,
+                )
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(liveUsers, key = { "${it.uid}_${it.handle}" }) { friend ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = LatentColors.Control,
+                            modifier = Modifier.border(1.dp, LatentColors.Border, RoundedCornerShape(16.dp)),
                         ) {
-                            UserAvatarBadge(
-                                handle = friend.handle,
-                                colorHex = friend.avatarColorHex,
-                                size = 36.dp,
-                                isLive = true,
-                            )
-                            Column {
-                                Text(
-                                    text = "@${friend.handle}",
-                                    fontFamily = InstrumentSans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = LatentColors.Paper,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                UserAvatarBadge(
+                                    handle = friend.handle,
+                                    colorHex = friend.avatarColorHex,
+                                    size = 36.dp,
+                                    isLive = true,
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column {
                                     Text(
-                                        text = Formatters.formatClockCompact(friend.elapsedSeconds),
-                                        style = LatentText.MonoClock,
-                                        color = LatentColors.Recording,
+                                        text = "@${friend.handle}",
+                                        fontFamily = InstrumentSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = LatentColors.Paper,
                                     )
-                                    Text(
-                                        text = " · ${friend.tag}",
-                                        fontSize = 12.sp,
-                                        color = LatentColors.Text2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = Formatters.formatClockCompact(friend.elapsedSeconds),
+                                            style = LatentText.MonoClock,
+                                            color = LatentColors.Recording,
+                                        )
+                                        Text(
+                                            text = " · ${friend.tag}",
+                                            fontSize = 12.sp,
+                                            color = LatentColors.Text2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -350,7 +469,7 @@ private fun StudyGroupCompetitionCard(
         rankedMembers.sumOf { it.totalHours.toDouble() }.toFloat()
     }
     val topTotal = remember(rankedMembers) {
-        (rankedMembers.firstOrNull()?.totalHours ?: 1f).coerceAtLeast(0.1f)
+        (rankedMembers.firstOrNull()?.totalHours ?: 0f).coerceAtLeast(0.5f)
     }
 
     Surface(
@@ -383,12 +502,12 @@ private fun StudyGroupCompetitionCard(
                         Text(
                             text = "${group.dateRangeLabel} · ${group.inviteCode}",
                             style = LatentText.MonoLabel,
-                            color = LatentColors.Text3,
+                            color = LatentColors.Accent,
                         )
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
                             contentDescription = "Copy invite code",
-                            tint = LatentColors.Text3,
+                            tint = LatentColors.Accent,
                             modifier = Modifier.size(12.dp),
                         )
                     }
@@ -410,7 +529,6 @@ private fun StudyGroupCompetitionCard(
 
             Spacer(Modifier.height(18.dp))
 
-            // Cumulative Weekly Race Chart
             GroupRaceLineChart(
                 members = rankedMembers.take(6),
                 topTotal = topTotal,
@@ -418,7 +536,6 @@ private fun StudyGroupCompetitionCard(
 
             Spacer(Modifier.height(18.dp))
 
-            // Ranked Leaderboard
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 rankedMembers.forEachIndexed { index, member ->
                     LeaderboardRow(
@@ -428,6 +545,15 @@ private fun StudyGroupCompetitionCard(
                         onNudge = { onNudge(member) },
                     )
                 }
+            }
+
+            if (rankedMembers.size <= 1) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Share invite code ${group.inviteCode} so friends can join and race you.",
+                    fontSize = 12.sp,
+                    color = LatentColors.Text3,
+                )
             }
         }
     }
@@ -441,7 +567,7 @@ private fun GroupRaceLineChart(
     val drawProgress = remember(members) { Animatable(0f) }
     LaunchedEffect(members) {
         drawProgress.snapTo(0f)
-        drawProgress.animateTo(1f, tween(durationMillis = 1100))
+        drawProgress.animateTo(1f, tween(durationMillis = 1000))
     }
 
     val days = listOf("S", "M", "T", "W", "T", "F", "S")
@@ -543,7 +669,7 @@ private fun LeaderboardRow(
     topTotal: Float,
     onNudge: () -> Unit,
 ) {
-    val barFraction = (member.totalHours / topTotal).coerceIn(0.08f, 1f)
+    val barFraction = (member.totalHours / topTotal).coerceIn(0.06f, 1f)
     val sliceTotal = member.tagBreakdown.sumOf { it.hours.toDouble() }.toFloat().coerceAtLeast(0.01f)
 
     Row(
@@ -565,7 +691,7 @@ private fun LeaderboardRow(
             handle = member.handle,
             colorHex = member.avatarColorHex,
             size = 32.dp,
-            isLive = false,
+            isLive = member.isLive,
         )
 
         Spacer(Modifier.width(10.dp))
@@ -645,22 +771,31 @@ private fun LeaderboardRow(
 
             Spacer(Modifier.height(6.dp))
 
-            // Multi-tag proportional bar matching website .board__tags
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth(barFraction)
-                    .height(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                member.tagBreakdown.forEach { slice ->
-                    val w = (slice.hours / sliceTotal).coerceAtLeast(0.08f)
-                    Box(
-                        modifier = Modifier
-                            .weight(w)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color(slice.colorHex))
-                    )
+            if (member.tagBreakdown.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.12f)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(LatentColors.Control),
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth(barFraction)
+                        .height(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    member.tagBreakdown.forEach { slice ->
+                        val w = (slice.hours / sliceTotal).coerceAtLeast(0.08f)
+                        Box(
+                            modifier = Modifier
+                                .weight(w)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(slice.colorHex))
+                        )
+                    }
                 }
             }
         }
@@ -727,6 +862,62 @@ private fun CreateGroupSheet(
                     .height(48.dp),
             ) {
                 Text("Create & Generate Invite Code", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun JoinGroupSheet(
+    onJoin: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = LatentColors.Surface,
+        contentColor = LatentColors.Paper,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Join a study group", fontFamily = GambarinoSerif, fontSize = 26.sp, color = LatentColors.Paper)
+            Text(
+                text = "Enter the invite code shared by a friend (e.g. FIN-482).",
+                fontSize = 14.sp,
+                color = LatentColors.Text2,
+            )
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.uppercase() },
+                placeholder = { Text("Invite code", color = LatentColors.Text3) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LatentColors.Accent,
+                    unfocusedBorderColor = LatentColors.BorderStrong,
+                    focusedTextColor = LatentColors.Paper,
+                    unfocusedTextColor = LatentColors.Paper,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { if (code.isNotBlank()) onJoin(code) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LatentColors.Accent,
+                    contentColor = LatentColors.OnAccent,
+                ),
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("Join Study Group", fontWeight = FontWeight.Bold)
             }
         }
     }

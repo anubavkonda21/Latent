@@ -1,0 +1,424 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{uid}
+    // Document ID: Firebase Auth UID
+    // Fields:
+    //   - uid: string (required, immutable, must equal {uid})
+    //   - handle: string (required, 1..40 chars)
+    //   - displayName: string | null (optional, <= 80 chars)
+    //   - email: string | null (optional, <= 320 chars, valid email or empty)
+    //   - photoUrl: string | null (optional, <= 2048 chars, http/https URL or empty)
+    //   - avatarColorHex: int (optional)
+    //   - goalMinutes: int (optional, 1..1440)
+    //   - pomodoroFocusMinutes: int (optional, 1..240)
+    //   - pomodoroBreakMinutes: int (optional, 1..120)
+    //   - autoDimEnabled: bool (optional)
+    //   - pauseOnAppSwitch: bool (optional)
+    //   - appBlockerEnabled: bool (optional)
+    //   - selectedTagName: string (optional, 1..40 chars)
+    //   - selectedVisibility: string (optional, 'PRIVATE' | 'FRIENDS' | 'GROUP')
+    //   - tags: list (optional, <= 50 items)
+    //   - blockedApps: list (optional, <= 100 items)
+    //   - groupIds: list (optional, <= 50 items)
+    //   - streakWeeks: int (optional, 0..1000)
+    //   - createdAtMillis: int (optional, immutable if set, >= 0)
+    //   - updatedAtMillis: int (optional, >= 0)
+    //
+    // Subcollection: users/{uid}/sessions/{sessionId}
+    // Document ID: sessionId
+    // Fields:
+    //   - id: string (required, immutable, 1..128 chars)
+    //   - userUid: string (required, immutable, must equal {uid})
+    //   - userHandle: string (optional, 1..40 chars)
+    //   - avatarColorHex: int (optional)
+    //   - tag: string (required, 1..40 chars)
+    //   - tagColorHex: int (optional)
+    //   - durationSeconds: int (required, 0..604800)
+    //   - startedAtMillis: int (required, >= 0)
+    //   - dateLabel: string (optional, <= 64 chars)
+    //   - visibility: string (optional, 'PRIVATE' | 'FRIENDS' | 'GROUP')
+    //   - isCameraOn: bool (optional)
+    //   - syntheticSceneSeed: int (optional, >= 0)
+    //   - stickerStyle: string (optional, StickerStyle enum)
+    //   - timerOverlayStyle: string (optional, TimerOverlayStyle enum)
+    //   - trimStartFrac: number (optional, 0.0..1.0)
+    //   - trimEndFrac: number (optional, 0.0..1.0)
+    //   - playbackSpeed: number (optional, > 0.0..16.0)
+    //   - caption: string (optional, <= 500 chars)
+    //   - createdAtMillis: int (optional, immutable if set, >= 0)
+    //
+    // Subcollection: users/{uid}/nudges/{nudgeId}
+    // Document ID: nudgeId
+    // Fields:
+    //   - id: string (optional, immutable if set, 1..128 chars)
+    //   - senderUid: string (required, immutable, must equal request.auth.uid on create)
+    //   - senderHandle: string (optional, immutable if set, 1..40 chars)
+    //   - message: string (required, immutable, 1..240 chars)
+    //   - timeLabel: string (optional, <= 40 chars)
+    //   - createdAtMillis: int (optional, immutable if set, >= 0)
+    //   - read: bool (optional, false on create if present)
+    //
+    // Collection: groups/{groupId}
+    // Document ID: groupId
+    // Fields:
+    //   - id: string (required, immutable, 1..128 chars)
+    //   - name: string (required, 1..80 chars)
+    //   - dateRangeLabel: string (optional, <= 64 chars)
+    //   - inviteCode: string (required, immutable, 3..20 chars)
+    //   - ownerUid: string (required, immutable, 1..128 chars)
+    //   - memberUids: list (required, 1..100 UIDs)
+    //   - createdAtMillis: int (required, immutable, >= 0)
+    //
+    // Subcollection: groups/{groupId}/members/{memberUid}
+    // Document ID: memberUid
+    // Fields:
+    //   - uid: string (required, immutable, must equal {memberUid})
+    //   - handle: string (required, 1..40 chars)
+    //   - avatarColorHex: int (optional)
+    //   - dailyHours: list (optional, <= 7 items)
+    //   - tagBreakdown: list (optional, <= 50 items)
+    //   - streakWeeks: int (optional, 0..1000)
+    //   - activeToday: bool (optional)
+    //   - isLive: bool (optional)
+    //   - liveTag: string | null (optional, <= 40 chars)
+    //   - liveStartedAtMillis: int | null (optional, >= 0)
+    //   - nudgedToday: bool (optional)
+    //
+    // Subcollection: groups/{groupId}/feed/{sessionId}
+    // Document ID: sessionId
+    // Fields:
+    //   - id: string (required, immutable, 1..128 chars)
+    //   - authorUid: string (required, immutable, must equal request.auth.uid on create)
+    //   - userHandle: string (optional, 1..40 chars)
+    //   - avatarColorHex: int (optional)
+    //   - tag: string (required, 1..40 chars)
+    //   - tagColorHex: int (optional)
+    //   - durationSeconds: int (required, 0..604800)
+    //   - startedAtMillis: int (required, >= 0)
+    //   - dateLabel: string (optional, <= 64 chars)
+    //   - stickerStyle: string (optional, StickerStyle enum)
+    //   - timerOverlayStyle: string (optional, TimerOverlayStyle enum)
+    //   - caption: string (optional, <= 500 chars)
+    //   - kudosUids: list (optional, <= 200 UIDs)
+    //   - comments: list (optional, <= 200 items)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 320 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidVisibility(v) {
+      return v in ['PRIVATE', 'FRIENDS', 'GROUP'];
+    }
+
+    function isValidStickerStyle(s) {
+      return s in ['NONE', 'CLASSIC', 'TAG_DURATION', 'DURATION_DATE', 'DURATION', 'TAG'];
+    }
+
+    function isValidTimerOverlayStyle(s) {
+      return s in ['NONE', 'TIMER', 'STOPWATCH', 'CLOCK', 'RING'];
+    }
+
+    function isGroupMember(groupId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    function isGroupMemberAfter(groupId) {
+      return isAuthenticated() &&
+        existsAfter(/databases/$(database)/documents/groups/$(groupId)) &&
+        request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid', 'handle', 'displayName', 'email', 'photoUrl', 'avatarColorHex',
+          'goalMinutes', 'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
+          'autoDimEnabled', 'pauseOnAppSwitch', 'appBlockerEnabled',
+          'selectedTagName', 'selectedVisibility', 'tags', 'blockedApps',
+          'groupIds', 'streakWeeks', 'createdAtMillis', 'updatedAtMillis'
+        ]) &&
+        hasRequiredFields(['uid', 'handle']) &&
+        data.uid is string && data.uid == uid && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.handle is string && data.handle.size() > 0 && data.handle.size() <= 40 &&
+        (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('email' in data) || data.email == null || data.email == "" || isValidEmail(data.email)) &&
+        (!('photoUrl' in data) || data.photoUrl == null || data.photoUrl == "" || isValidUrl(data.photoUrl)) &&
+        (!('avatarColorHex' in data) || data.avatarColorHex is int) &&
+        (!('goalMinutes' in data) || (data.goalMinutes is int && data.goalMinutes >= 1 && data.goalMinutes <= 1440)) &&
+        (!('pomodoroFocusMinutes' in data) || (data.pomodoroFocusMinutes is int && data.pomodoroFocusMinutes >= 1 && data.pomodoroFocusMinutes <= 240)) &&
+        (!('pomodoroBreakMinutes' in data) || (data.pomodoroBreakMinutes is int && data.pomodoroBreakMinutes >= 1 && data.pomodoroBreakMinutes <= 120)) &&
+        (!('autoDimEnabled' in data) || data.autoDimEnabled is bool) &&
+        (!('pauseOnAppSwitch' in data) || data.pauseOnAppSwitch is bool) &&
+        (!('appBlockerEnabled' in data) || data.appBlockerEnabled is bool) &&
+        (!('selectedTagName' in data) || (data.selectedTagName is string && data.selectedTagName.size() > 0 && data.selectedTagName.size() <= 40)) &&
+        (!('selectedVisibility' in data) || isValidVisibility(data.selectedVisibility)) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 50)) &&
+        (!('blockedApps' in data) || (data.blockedApps is list && data.blockedApps.size() <= 100)) &&
+        (!('groupIds' in data) || (data.groupIds is list && data.groupIds.size() <= 50)) &&
+        (!('streakWeeks' in data) || (data.streakWeeks is int && data.streakWeeks >= 0 && data.streakWeeks <= 1000)) &&
+        (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0)) &&
+        (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0));
+    }
+
+    function isValidUserSession(data, uid) {
+      return hasOnlyAllowedFields([
+          'id', 'userUid', 'userHandle', 'avatarColorHex', 'tag', 'tagColorHex',
+          'durationSeconds', 'startedAtMillis', 'dateLabel', 'visibility',
+          'isCameraOn', 'syntheticSceneSeed', 'stickerStyle', 'timerOverlayStyle',
+          'trimStartFrac', 'trimEndFrac', 'playbackSpeed', 'caption', 'createdAtMillis'
+        ]) &&
+        hasRequiredFields(['id', 'userUid', 'tag', 'durationSeconds', 'startedAtMillis']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userUid is string && data.userUid == uid &&
+        (!('userHandle' in data) || (data.userHandle is string && data.userHandle.size() > 0 && data.userHandle.size() <= 40)) &&
+        (!('avatarColorHex' in data) || data.avatarColorHex is int) &&
+        data.tag is string && data.tag.size() > 0 && data.tag.size() <= 40 &&
+        (!('tagColorHex' in data) || data.tagColorHex is int) &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 604800 &&
+        data.startedAtMillis is int && data.startedAtMillis >= 0 &&
+        (!('dateLabel' in data) || (data.dateLabel is string && data.dateLabel.size() <= 64)) &&
+        (!('visibility' in data) || isValidVisibility(data.visibility)) &&
+        (!('isCameraOn' in data) || data.isCameraOn is bool) &&
+        (!('syntheticSceneSeed' in data) || (data.syntheticSceneSeed is int && data.syntheticSceneSeed >= 0)) &&
+        (!('stickerStyle' in data) || isValidStickerStyle(data.stickerStyle)) &&
+        (!('timerOverlayStyle' in data) || isValidTimerOverlayStyle(data.timerOverlayStyle)) &&
+        (!('trimStartFrac' in data) || (data.trimStartFrac is number && data.trimStartFrac >= 0.0 && data.trimStartFrac <= 1.0)) &&
+        (!('trimEndFrac' in data) || (data.trimEndFrac is number && data.trimEndFrac >= 0.0 && data.trimEndFrac <= 1.0)) &&
+        (!('playbackSpeed' in data) || (data.playbackSpeed is number && data.playbackSpeed > 0.0 && data.playbackSpeed <= 16.0)) &&
+        (!('caption' in data) || (data.caption is string && data.caption.size() <= 500)) &&
+        (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0));
+    }
+
+    function isValidNudge(data) {
+      return hasOnlyAllowedFields([
+          'id', 'senderUid', 'senderHandle', 'message', 'timeLabel', 'createdAtMillis', 'read'
+        ]) &&
+        hasRequiredFields(['senderUid', 'message']) &&
+        (!('id' in data) || (data.id is string && data.id.size() > 0 && data.id.size() <= 128)) &&
+        data.senderUid is string && data.senderUid.size() > 0 && data.senderUid.size() <= 128 &&
+        (!('senderHandle' in data) || (data.senderHandle is string && data.senderHandle.size() > 0 && data.senderHandle.size() <= 40)) &&
+        data.message is string && data.message.size() > 0 && data.message.size() <= 240 &&
+        (!('timeLabel' in data) || (data.timeLabel is string && data.timeLabel.size() <= 40)) &&
+        (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0)) &&
+        (!('read' in data) || data.read is bool);
+    }
+
+    function isValidGroup(data) {
+      return hasOnlyAllowedFields([
+          'id', 'name', 'dateRangeLabel', 'inviteCode', 'ownerUid', 'memberUids', 'createdAtMillis'
+        ]) &&
+        hasRequiredFields(['id', 'name', 'inviteCode', 'ownerUid', 'memberUids', 'createdAtMillis']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
+        (!('dateRangeLabel' in data) || (data.dateRangeLabel is string && data.dateRangeLabel.size() <= 64)) &&
+        data.inviteCode is string && data.inviteCode.size() >= 3 && data.inviteCode.size() <= 20 &&
+        data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 100 &&
+        data.createdAtMillis is int && data.createdAtMillis >= 0;
+    }
+
+    function isValidGroupMember(data, memberUid) {
+      return hasOnlyAllowedFields([
+          'uid', 'handle', 'avatarColorHex', 'dailyHours', 'tagBreakdown',
+          'streakWeeks', 'activeToday', 'isLive', 'liveTag',
+          'liveStartedAtMillis', 'nudgedToday'
+        ]) &&
+        hasRequiredFields(['uid', 'handle']) &&
+        data.uid is string && data.uid == memberUid && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.handle is string && data.handle.size() > 0 && data.handle.size() <= 40 &&
+        (!('avatarColorHex' in data) || data.avatarColorHex is int) &&
+        (!('dailyHours' in data) || (data.dailyHours is list && data.dailyHours.size() <= 7)) &&
+        (!('tagBreakdown' in data) || (data.tagBreakdown is list && data.tagBreakdown.size() <= 50)) &&
+        (!('streakWeeks' in data) || (data.streakWeeks is int && data.streakWeeks >= 0 && data.streakWeeks <= 1000)) &&
+        (!('activeToday' in data) || data.activeToday is bool) &&
+        (!('isLive' in data) || data.isLive is bool) &&
+        (!('liveTag' in data) || data.liveTag == null || (data.liveTag is string && data.liveTag.size() <= 40)) &&
+        (!('liveStartedAtMillis' in data) || data.liveStartedAtMillis == null || (data.liveStartedAtMillis is int && data.liveStartedAtMillis >= 0)) &&
+        (!('nudgedToday' in data) || data.nudgedToday is bool);
+    }
+
+    function isValidFeedSession(data) {
+      return hasOnlyAllowedFields([
+          'id', 'authorUid', 'userHandle', 'avatarColorHex', 'tag', 'tagColorHex',
+          'durationSeconds', 'startedAtMillis', 'dateLabel', 'stickerStyle',
+          'timerOverlayStyle', 'caption', 'kudosUids', 'comments'
+        ]) &&
+        hasRequiredFields(['id', 'authorUid', 'tag', 'durationSeconds', 'startedAtMillis']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.authorUid is string && data.authorUid.size() > 0 && data.authorUid.size() <= 128 &&
+        (!('userHandle' in data) || (data.userHandle is string && data.userHandle.size() > 0 && data.userHandle.size() <= 40)) &&
+        (!('avatarColorHex' in data) || data.avatarColorHex is int) &&
+        data.tag is string && data.tag.size() > 0 && data.tag.size() <= 40 &&
+        (!('tagColorHex' in data) || data.tagColorHex is int) &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 604800 &&
+        data.startedAtMillis is int && data.startedAtMillis >= 0 &&
+        (!('dateLabel' in data) || (data.dateLabel is string && data.dateLabel.size() <= 64)) &&
+        (!('stickerStyle' in data) || isValidStickerStyle(data.stickerStyle)) &&
+        (!('timerOverlayStyle' in data) || isValidTimerOverlayStyle(data.timerOverlayStyle)) &&
+        (!('caption' in data) || (data.caption is string && data.caption.size() <= 500)) &&
+        (!('kudosUids' in data) || (data.kudosUids is list && data.kudosUids.size() <= 200)) &&
+        (!('comments' in data) || (data.comments is list && data.comments.size() <= 200));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Private per-user profile & settings (contains PII such as email)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+        uidNotModified() &&
+        isValidUser(request.resource.data, uid) &&
+        (!('createdAtMillis' in resource.data) || request.resource.data.createdAtMillis == resource.data.createdAtMillis);
+      allow delete: if isOwner(uid);
+
+      // Strictly private per-user focus sessions
+      match /sessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidUserSession(request.resource.data, uid);
+        allow update: if isOwner(uid) &&
+          isValidUserSession(request.resource.data, uid) &&
+          areImmutableFieldsUnchanged(['id', 'userUid']) &&
+          (!('createdAtMillis' in resource.data) || request.resource.data.createdAtMillis == resource.data.createdAtMillis);
+        allow delete: if isOwner(uid);
+      }
+
+      // Incoming nudges for {uid}: any authenticated user may send, only {uid} may read/update/delete
+      match /nudges/{nudgeId} {
+        allow read: if isOwner(uid);
+        allow create: if isAuthenticated() &&
+          request.resource.data.senderUid == request.auth.uid &&
+          (!('read' in request.resource.data) || request.resource.data.read == false) &&
+          isValidNudge(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidNudge(request.resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'senderUid', 'senderHandle', 'message', 'createdAtMillis']);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Competitive study groups
+    match /groups/{groupId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.auth.uid in request.resource.data.memberUids &&
+        isValidGroup(request.resource.data);
+      allow update: if isAuthenticated() &&
+        isValidGroup(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'ownerUid', 'inviteCode', 'createdAtMillis']) &&
+        resource.data.ownerUid in request.resource.data.memberUids &&
+        (
+          request.auth.uid in resource.data.memberUids ||
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids']) &&
+            !(request.auth.uid in resource.data.memberUids) &&
+            request.auth.uid in request.resource.data.memberUids &&
+            request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+            request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+          )
+        );
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid;
+
+      // Competitive member stats within a group
+      match /members/{memberUid} {
+        allow read: if isGroupMember(groupId);
+        allow create: if (isGroupMember(groupId) || isGroupMemberAfter(groupId)) &&
+          request.auth.uid == memberUid &&
+          isValidGroupMember(request.resource.data, memberUid);
+        allow update: if isGroupMember(groupId) &&
+          isValidGroupMember(request.resource.data, memberUid) &&
+          uidNotModified() &&
+          (
+            request.auth.uid == memberUid ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nudgedToday'])
+          );
+        allow delete: if isGroupMember(groupId) &&
+          request.auth.uid == memberUid;
+      }
+
+      // Sessions shared with the study group
+      match /feed/{sessionId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupMember(groupId) &&
+          request.resource.data.authorUid == request.auth.uid &&
+          isValidFeedSession(request.resource.data);
+        allow update: if isGroupMember(groupId) &&
+          isValidFeedSession(request.resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'authorUid']) &&
+          (
+            resource.data.authorUid == request.auth.uid ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kudosUids', 'comments'])
+          );
+        allow delete: if isAuthenticated() &&
+          resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -17,7 +17,7 @@ enum class PomodoroPhase(val label: String) {
 @Serializable
 enum class SessionVisibility(val label: String, val subtitle: String) {
     PRIVATE("Private", "Only you can see this"),
-    FRIENDS("Friends", "Shared to your friends' feed"),
+    FRIENDS("Friends", "Shared with friends"),
     GROUP("Study group", "Shared to feed & group race"),
 }
 
@@ -56,6 +56,7 @@ data class FocusTag(
 @Serializable
 data class SessionComment(
     val id: String,
+    val authorUid: String = "",
     val authorHandle: String,
     val text: String,
     val timestampLabel: String,
@@ -64,6 +65,7 @@ data class SessionComment(
 @Serializable
 data class FocusSession(
     val id: String,
+    val userUid: String = "",
     val userHandle: String,
     val avatarColorHex: Long,
     val tag: String,
@@ -80,14 +82,18 @@ data class FocusSession(
     val trimStartFrac: Float = 0f,
     val trimEndFrac: Float = 1f,
     val playbackSpeed: Float = 1f,
+    val kudosUids: List<String> = emptyList(),
     val kudosCount: Int = 0,
     val hasUserKudos: Boolean = false,
     val comments: List<SessionComment> = emptyList(),
     val caption: String = "",
+    val groupId: String? = null,
+    val createdAtMillis: Long = startedAtMillis,
 )
 
 @Serializable
 data class FriendLiveStatus(
+    val uid: String = "",
     val handle: String,
     val avatarColorHex: Long,
     val tag: String,
@@ -104,14 +110,18 @@ data class TagHourSlice(
 
 @Serializable
 data class CompetitorMember(
+    val uid: String = "",
     val handle: String,
     val avatarColorHex: Long,
-    val dailyHours: List<Float>, // 7 values for Sun..Sat
-    val tagBreakdown: List<TagHourSlice>,
-    val streakWeeks: Int,
+    val dailyHours: List<Float> = List(7) { 0f }, // 7 values for Sun..Sat
+    val tagBreakdown: List<TagHourSlice> = emptyList(),
+    val streakWeeks: Int = 0,
     val nudgedToday: Boolean = false,
     val isCurrentUser: Boolean = false,
-    val activeToday: Boolean = true,
+    val activeToday: Boolean = false,
+    val isLive: Boolean = false,
+    val liveTag: String? = null,
+    val liveStartedAtMillis: Long? = null,
 ) {
     val totalHours: Float get() = dailyHours.sum()
 }
@@ -122,12 +132,16 @@ data class StudyGroup(
     val name: String,
     val dateRangeLabel: String,
     val inviteCode: String,
-    val members: List<CompetitorMember>,
+    val ownerUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdAtMillis: Long = 0L,
+    val members: List<CompetitorMember> = emptyList(),
 )
 
 @Serializable
 data class NudgeNotification(
     val id: String,
+    val senderUid: String = "",
     val senderHandle: String,
     val message: String,
     val timeLabel: String = "now",
@@ -142,7 +156,11 @@ data class BlockedAppConfig(
 
 @Serializable
 data class LatentPersistedState(
+    val uid: String = "",
     val userHandle: String = "you",
+    val displayName: String = "",
+    val email: String = "",
+    val photoUrl: String = "",
     val userAvatarColorHex: Long = 0xFFE8C95F,
     val goalMinutes: Int = 50,
     val pomodoroFocusMinutes: Int = 25,
@@ -155,9 +173,34 @@ data class LatentPersistedState(
     val tags: List<FocusTag> = defaultTags(),
     val sessions: List<FocusSession> = emptyList(),
     val groups: List<StudyGroup> = emptyList(),
-    val activeGroupId: String = "study-group",
+    val activeGroupId: String = "",
+    val groupIds: List<String> = emptyList(),
+    val streakWeeks: Int = 0,
     val blockedApps: List<BlockedAppConfig> = defaultBlockedApps(),
-)
+    val createdAtMillis: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        fun blankForUser(
+            uid: String,
+            handle: String,
+            displayName: String,
+            email: String,
+            photoUrl: String,
+        ): LatentPersistedState = LatentPersistedState(
+            uid = uid,
+            userHandle = handle,
+            displayName = displayName,
+            email = email,
+            photoUrl = photoUrl,
+            sessions = emptyList(),
+            groups = emptyList(),
+            activeGroupId = "",
+            groupIds = emptyList(),
+            streakWeeks = 0,
+            createdAtMillis = System.currentTimeMillis(),
+        )
+    }
+}
 
 fun defaultTags(): List<FocusTag> = listOf(
     FocusTag("Coding", 0xFFC2A24E),

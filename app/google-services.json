@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "1084352101361",
+    "project_id": "latent-antig-261129",
+    "storage_bucket": "latent-antig-261129.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1084352101361:android:c67c26dfd1083e74fd2250",
+        "android_client_info": {
+          "package_name": "com.example.latent.antig"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1084352101361-83ah9d7uttep1483cog455jkiqbvi6tc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.latent.antig",
+            "certificate_hash": "0002e55e9c749439b7f1aa6222159800953df67c"
+          }
+        },
+        {
+          "client_id": "1084352101361-mknoh8ico5niab4b9vl3hfq78s8trje4.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA0z0BWaqrhKo_k0SU9BB5ucW5PAr3XSC8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1084352101361-mknoh8ico5niab4b9vl3hfq78s8trje4.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

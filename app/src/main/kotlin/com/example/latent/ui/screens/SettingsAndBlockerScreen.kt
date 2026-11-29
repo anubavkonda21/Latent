@@ -20,12 +20,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.latent.blocker.AppBlockerManager
 import com.example.latent.ui.LatentViewModel
+import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
@@ -58,6 +61,7 @@ fun SettingsAndBlockerScreen(
 ) {
     val context = LocalContext.current
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
 
     var handleDraft by remember(persisted.userHandle) { mutableStateOf(persisted.userHandle) }
     var hasUsageStats by remember { mutableStateOf(AppBlockerManager.hasUsageStatsPermission(context)) }
@@ -92,8 +96,8 @@ fun SettingsAndBlockerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("FOCUS SETTINGS", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Text("Rules & App Blocker", style = LatentText.DisplaySerif, color = LatentColors.Paper)
+                    Text("ACCOUNT & RULES", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                    Text("Settings & App Blocker", style = LatentText.DisplaySerif, color = LatentColors.Paper)
                 }
                 IconButton(
                     onClick = {
@@ -106,6 +110,64 @@ fun SettingsAndBlockerScreen(
                         .background(LatentColors.Surface),
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = LatentColors.Paper)
+                }
+            }
+        }
+
+        // Google Account Card + Sign out
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = LatentColors.Surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(22.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("GOOGLE ACCOUNT", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        UserAvatarBadge(
+                            handle = persisted.userHandle,
+                            colorHex = persisted.userAvatarColorHex,
+                            size = 44.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentUser?.displayName?.ifBlank { "@${persisted.userHandle}" } ?: "@${persisted.userHandle}",
+                                fontFamily = InstrumentSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp,
+                                color = LatentColors.Paper,
+                            )
+                            Text(
+                                text = currentUser?.email ?: persisted.email,
+                                fontSize = 13.sp,
+                                color = LatentColors.Text2,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onClose()
+                            viewModel.signOut(context)
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                            tint = LatentColors.Recording,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign out & switch Google account", color = LatentColors.Recording, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

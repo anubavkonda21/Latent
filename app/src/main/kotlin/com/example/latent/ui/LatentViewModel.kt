@@ -1,6 +1,7 @@
 package com.example.latent.ui
 
 import android.app.Application
+import android.content.Context
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,17 +11,18 @@ import com.example.latent.camera.TimelapseCaptureBuffer
 import com.example.latent.model.FocusSession
 import com.example.latent.model.FocusTag
 import com.example.latent.model.PomodoroPhase
-import com.example.latent.model.SessionVisibility
 import com.example.latent.model.StatsTimeframe
 import com.example.latent.model.StickerStyle
 import com.example.latent.model.TimerMode
 import com.example.latent.model.TimerOverlayStyle
+import com.example.latent.model.SessionVisibility
 import com.example.latent.util.Formatters
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -51,11 +53,21 @@ data class RecorderUiState(
 
 class LatentViewModel(application: Application) : AndroidViewModel(application) {
 
-    val repository = (application as LatentApplication).repository
+    private val app = application as LatentApplication
+    val authManager = app.authManager
+    val repository = app.repository
 
+    val currentUser = authManager.currentUser
     val persistedState = repository.state
+    val feedSessions = repository.feedSessions
     val liveFriends = repository.liveFriends
     val activeNudge = repository.activeNudge
+
+    private val _isSigningIn = MutableStateFlow(false)
+    val isSigningIn: StateFlow<Boolean> = _isSigningIn.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
 
     private val _recorder = MutableStateFlow(
         RecorderUiState(goalSeconds = repository.state.value.goalMinutes * 60)
@@ -74,10 +86,54 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
+            authManager.currentUser.collectLatest { user ->
+                repository.bindUser(user)
+                if (user == null) {
+                    discardRecording()
+                    _studioSession.value = null
+                } else {
+                    _recorder.update { it.copy(goalSeconds = repository.state.value.goalMinutes * 60) }
+                }
+            }
+        }
+        viewModelScope.launch {
             while (true) {
                 delay(1000L)
                 repository.tickLiveFriends()
             }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        if (_isSigningIn.value) return
+        _authError.value = null
+        _isSigningIn.value = true
+        viewModelScope.launch {
+            val res = authManager.signInWithGoogle(activityContext)
+            _isSigningIn.value = false
+            res.onFailure { err ->
+                _authError.value = err.message ?: "Google sign-in failed."
+            }
+        }
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun signOut(context: Context) {
+        discardRecording()
+        _studioSession.value = null
+        viewModelScope.launch {
+            repository.setLiveRecordingStatus(false, null, null)
+            authManager.signOut(context)
+        }
+    }
+
+    fun joinStudyGroupByCode(code: String, onComplete: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.joinStudyGroupByCode(code)
+            onComplete(res)
         }
     }
 
@@ -129,6 +185,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         captureBuffer = TimelapseCaptureBuffer(dir)
         idleDimSeconds = 0
         val st = persistedState.value
+        val startedAt = System.currentTimeMillis()
         _recorder.update {
             it.copy(
                 phase = RecordingPhase.RECORDING,
@@ -142,10 +199,11 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                 blockedAppWarning = null,
                 capturedFramesCount = 0,
                 isDimmed = false,
-                activeSessionStartedAt = System.currentTimeMillis(),
+                activeSessionStartedAt = startedAt,
                 activeSessionId = sessionId,
             )
         }
+        repository.setLiveRecordingStatus(true, st.selectedTagName, startedAt)
         startTicker()
     }
 
@@ -160,6 +218,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                 blockedAppWarning = blockedAppName,
             )
         }
+        repository.setLiveRecordingStatus(false, null, null)
     }
 
     fun resumeRecording() {
@@ -172,6 +231,12 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                 blockedAppWarning = null,
             )
         }
+        val st = persistedState.value
+        repository.setLiveRecordingStatus(
+            true,
+            st.selectedTagName,
+            System.currentTimeMillis() - _recorder.value.elapsedSeconds * 1000L,
+        )
     }
 
     fun finishRecording(): FocusSession? {
@@ -210,6 +275,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         tickerJob?.cancel()
         tickerJob = null
         captureBuffer = null
+        repository.setLiveRecordingStatus(false, null, null)
         val snap = _recorder.value
         _recorder.value = RecorderUiState(
             timerMode = snap.timerMode,
@@ -234,7 +300,6 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         val pm = ctx.getSystemService(PowerManager::class.java)
         val screenInteractive = pm?.isInteractive ?: true
 
-        // FAQ rule: "You can even lock your phone and the timer keeps going" in Camera-Off mode.
         if (!screenInteractive && !snap.isCameraOn) {
             return
         }
@@ -253,13 +318,8 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppForegrounded() {
         val snap = _recorder.value
         if (snap.phase == RecordingPhase.RECORDING) {
-            // Ensure screen lock timer didn't miss anything; also clear warning
             _recorder.update { it.copy(blockedAppWarning = null) }
         }
-    }
-
-    fun dismissBlockedWarning() {
-        _recorder.update { it.copy(blockedAppWarning = null) }
     }
 
     fun openStudio(session: FocusSession) {
@@ -357,7 +417,6 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         }
 
-                        // Poll blocked app if user granted Usage Stats permission & switched momentarily
                         if (st.appBlockerEnabled && snap.elapsedSeconds % 3 == 0) {
                             val ctx = getApplication<Application>()
                             val fg = AppBlockerManager.detectForegroundPackage(ctx, 4_000L)

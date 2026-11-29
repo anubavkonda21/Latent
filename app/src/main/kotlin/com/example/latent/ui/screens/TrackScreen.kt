@@ -59,6 +59,7 @@ import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
 import com.example.latent.util.Formatters
+import java.util.Calendar
 
 @Composable
 fun TrackScreen(
@@ -72,20 +73,15 @@ fun TrackScreen(
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Numbers, 1 = History
     var historyTagFilter by remember { mutableStateOf("All") }
 
-    val mySessions = remember(persisted.sessions, persisted.userHandle) {
-        persisted.sessions.filter { it.userHandle == persisted.userHandle }
-    }
-
+    val mySessions = persisted.sessions
     val totalUserMinutes = remember(mySessions) {
         mySessions.sumOf { (it.durationSeconds / 60).coerceAtLeast(1) }
     }
-
-    val liveHeatmap = remember(viewModel.repository.historicalHeatmapHours, totalUserMinutes) {
-        val base = viewModel.repository.historicalHeatmapHours.toMutableList()
-        if (base.isNotEmpty()) {
-            base[base.lastIndex] = base.last() + (totalUserMinutes / 60f)
-        }
-        base
+    val liveHeatmap = remember(mySessions) {
+        viewModel.repository.computeHeatmapHours(mySessions)
+    }
+    val streakWeeks = remember(mySessions) {
+        viewModel.repository.computeWeeklyStreak(mySessions)
     }
 
     LazyColumn(
@@ -121,7 +117,7 @@ fun TrackScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings and App Blocker",
+                        contentDescription = "Settings and Account",
                         tint = LatentColors.Paper,
                         modifier = Modifier.size(19.dp),
                     )
@@ -163,7 +159,6 @@ fun TrackScreen(
         }
 
         if (selectedSubTab == 0) {
-            // Timeframe pills
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatsTimeframe.entries.forEach { tf ->
@@ -192,16 +187,15 @@ fun TrackScreen(
                 }
             }
 
-            // Hero Numbers + Stacked Bar Chart + 9-Week Heatmap Panel
             item {
                 NumbersAnalyticsPanel(
                     timeframe = timeframe,
                     mySessions = mySessions,
                     heatmapHours = liveHeatmap,
+                    streakWeeks = streakWeeks,
                 )
             }
         } else {
-            // Profile & History Vault
             item {
                 val filtered = if (historyTagFilter == "All") mySessions else mySessions.filter { it.tag == historyTagFilter }
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -249,11 +243,11 @@ fun TrackScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.LocalFireDepartment,
                                         contentDescription = null,
-                                        tint = LatentColors.Accent,
+                                        tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "9w",
+                                        text = "${streakWeeks}w",
                                         style = LatentText.MonoLabel,
                                         color = LatentColors.Paper,
                                     )
@@ -262,7 +256,6 @@ fun TrackScreen(
                         }
                     }
 
-                    // Tag filter strip
                     val usedTags = listOf("All") + mySessions.map { it.tag }.distinct()
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -289,7 +282,6 @@ fun TrackScreen(
                         }
                     }
 
-                    // 3-column 9:16 History Grid matching trylatent.co .pgrid
                     HistoryGrid(
                         sessions = filtered,
                         onClickSession = { viewModel.openStudio(it) },
@@ -307,41 +299,70 @@ private fun NumbersAnalyticsPanel(
     timeframe: StatsTimeframe,
     mySessions: List<FocusSession>,
     heatmapHours: List<Float>,
+    streakWeeks: Int,
 ) {
-    val addedMin = mySessions.sumOf { (it.durationSeconds / 60).coerceAtLeast(1) }
-    val (totalMin, sessCount, avgMin) = remember(timeframe, addedMin, mySessions.size) {
-        when (timeframe) {
-            StatsTimeframe.DAY -> Triple(addedMin.coerceAtLeast(108), mySessions.size.coerceAtLeast(1), addedMin.coerceAtLeast(108))
-            StatsTimeframe.WEEK -> Triple(1650 + addedMin, 27 + mySessions.size, (1650 + addedMin) / 7)
-            StatsTimeframe.MONTH -> Triple(6920 + addedMin, 98 + mySessions.size, (6920 + addedMin) / 30)
-            StatsTimeframe.ALL_TIME -> Triple(19740 + addedMin, 240 + mySessions.size, (19740 + addedMin) / 63)
+    val filtered = remember(mySessions, timeframe) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
+        val cutoff = when (timeframe) {
+            StatsTimeframe.DAY -> cal.timeInMillis
+            StatsTimeframe.WEEK -> {
+                cal.set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+                cal.timeInMillis
+            }
+            StatsTimeframe.MONTH -> {
+                cal.set(Calendar.DAY_OF_MONTH, 1)
+                cal.timeInMillis
+            }
+            StatsTimeframe.ALL_TIME -> 0L
+        }
+        mySessions.filter { it.startedAtMillis >= cutoff }
     }
 
-    // Stacked weekly tag slices (Sun..Sat) matching trylatent.co + live user sessions
-    val daySlices = remember(addedMin) {
-        listOf(
-            listOf("Academics" to 90f),
-            listOf("Content" to 221f, "Academics" to 60f),
-            listOf("Coding" to (addedMin * 0.4f).coerceAtLeast(60f)),
-            listOf("Academics" to 315f),
-            listOf("Academics" to 420f, "Coding" to (115f + addedMin * 0.3f)),
-            listOf("Business" to 112f, "Academics" to 162f, "Other" to 140f),
-            listOf("Med School" to 45f, "Content" to 295f),
-        )
+    val totalMin = filtered.sumOf { (it.durationSeconds / 60).coerceAtLeast(1) }
+    val sessCount = filtered.size
+    val activeDays = filtered.map {
+        val c = Calendar.getInstance().apply { timeInMillis = it.startedAtMillis }
+        c.get(Calendar.YEAR) * 1000 + c.get(Calendar.DAY_OF_YEAR)
+    }.distinct().size.coerceAtLeast(1)
+    val avgMin = if (sessCount == 0) 0 else totalMin / activeDays
+
+    // Current week daily stacked slices (Sun..Sat) from user's real sessions
+    val weekSessions = remember(mySessions) {
+        val weekCal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        mySessions.filter { it.startedAtMillis >= weekCal.timeInMillis }
     }
-    val tagColors = mapOf(
-        "Academics" to LatentColors.TagAcademics,
-        "Content" to LatentColors.TagContent,
-        "Business" to LatentColors.TagBusiness,
-        "Med School" to LatentColors.TagMedSchool,
-        "Coding" to LatentColors.TagCoding,
-        "Other" to LatentColors.TagOther,
-    )
-    val maxDayTotal = daySlices.maxOf { day -> day.sumOf { it.second.toDouble() }.toFloat() }.coerceAtLeast(1f)
+
+    val daySlices = remember(weekSessions) {
+        val buckets = List(7) { linkedMapOf<String, Pair<Float, Long>>() }
+        weekSessions.forEach { s ->
+            val cal = Calendar.getInstance().apply { timeInMillis = s.startedAtMillis }
+            val dayIdx = (cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+            val mins = (s.durationSeconds / 60f).coerceAtLeast(1f)
+            val prev = buckets[dayIdx][s.tag]
+            buckets[dayIdx][s.tag] = ((prev?.first ?: 0f) + mins) to s.tagColorHex
+        }
+        buckets.map { m -> m.entries.map { Triple(it.key, it.value.first, it.value.second) } }
+    }
+
+    val legendTags = remember(weekSessions) {
+        weekSessions.associate { it.tag to it.tagColorHex }
+    }
+    val maxDayTotal = daySlices
+        .maxOfOrNull { day -> day.sumOf { it.second.toDouble() }.toFloat() }
+        ?.coerceAtLeast(1f) ?: 1f
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Stats + Stacked Bars Card
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = LatentColors.Surface,
@@ -384,73 +405,92 @@ private fun NumbersAnalyticsPanel(
 
                 Spacer(Modifier.height(22.dp))
 
-                // Stacked bar chart
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(150.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    daySlices.forEach { slices ->
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            verticalArrangement = Arrangement.Bottom,
-                        ) {
+                if (weekSessions.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(LatentColors.Control.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No sessions logged this week yet.\nTap Record to start your first timelapse.",
+                            fontSize = 13.sp,
+                            color = LatentColors.Text3,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        daySlices.forEach { slices ->
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.Bottom,
                             ) {
-                                slices.asReversed().forEach { (tag, mins) ->
-                                    val heightFrac = (mins / maxDayTotal).coerceIn(0.06f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height((140f * heightFrac).dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(tagColors[tag] ?: LatentColors.TagOther),
-                                    )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    slices.asReversed().forEach { (_, mins, colorHex) ->
+                                        val heightFrac = (mins / maxDayTotal).coerceIn(0.06f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height((140f * heightFrac).dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(colorHex)),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
-                        Text(
-                            text = d,
-                            style = LatentText.MonoLabel,
-                            color = LatentColors.Text3,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    tagColors.forEach { (tag, color) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(color)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
+                            Text(
+                                text = d,
+                                style = LatentText.MonoLabel,
+                                color = LatentColors.Text3,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f),
                             )
-                            Text(tag, fontSize = 12.sp, color = LatentColors.Text2)
+                        }
+                    }
+
+                    if (legendTags.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            legendTags.forEach { (tag, colorHex) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(Color(colorHex))
+                                    )
+                                    Text(tag, fontSize = 12.sp, color = LatentColors.Text2)
+                                }
+                            }
                         }
                     }
                 }
@@ -489,10 +529,10 @@ private fun NumbersAnalyticsPanel(
                             Icon(
                                 imageVector = Icons.Rounded.LocalFireDepartment,
                                 contentDescription = null,
-                                tint = LatentColors.Accent,
+                                tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
                                 modifier = Modifier.size(16.dp),
                             )
-                            Text("9 week streak", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = LatentColors.Paper)
+                            Text("$streakWeeks week streak", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = LatentColors.Paper)
                         }
                     }
                 }
@@ -532,9 +572,9 @@ private fun NumbersAnalyticsPanel(
                             weekRow.forEach { hrs ->
                                 val cellColor = when {
                                     hrs <= 0f -> LatentColors.Heat0
-                                    hrs < 1.5f -> LatentColors.Heat1
-                                    hrs < 3.0f -> LatentColors.Heat2
-                                    hrs < 5.0f -> LatentColors.Heat3
+                                    hrs < 1.0f -> LatentColors.Heat1
+                                    hrs < 2.0f -> LatentColors.Heat2
+                                    hrs < 3.0f -> LatentColors.Heat3
                                     else -> LatentColors.Heat4
                                 }
                                 Box(
@@ -579,10 +619,12 @@ private fun HistoryGrid(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = LatentColors.Surface,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, LatentColors.Border, RoundedCornerShape(20.dp)),
         ) {
             Text(
-                text = "No sessions yet. Record your first focus timelapse!",
+                text = "Your canvas is blank.\nRecord your first focus timelapse to see it here!",
                 fontSize = 14.sp,
                 color = LatentColors.Text2,
                 textAlign = TextAlign.Center,

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -45,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,20 +70,18 @@ fun FeedScreen(
     viewModel: LatentViewModel,
     modifier: Modifier = Modifier,
 ) {
-    val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val allFeed by viewModel.feedSessions.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(FeedFilter.ALL) }
     var commentsTarget by remember { mutableStateOf<FocusSession?>(null) }
 
-    val visibleSessions = remember(persisted.sessions, filter) {
-        persisted.sessions
-            .filter { it.visibility != SessionVisibility.PRIVATE || it.userHandle == persisted.userHandle }
-            .filter {
-                when (filter) {
-                    FeedFilter.ALL -> it.visibility != SessionVisibility.PRIVATE
-                    FeedFilter.GROUP -> it.visibility == SessionVisibility.GROUP
-                    FeedFilter.FRIENDS -> it.visibility == SessionVisibility.FRIENDS
-                }
+    val visibleSessions = remember(allFeed, filter) {
+        allFeed.filter {
+            when (filter) {
+                FeedFilter.ALL -> it.visibility != SessionVisibility.PRIVATE
+                FeedFilter.GROUP -> it.visibility == SessionVisibility.GROUP
+                FeedFilter.FRIENDS -> it.visibility == SessionVisibility.FRIENDS
             }
+        }
     }
 
     LazyColumn(
@@ -127,23 +125,54 @@ fun FeedScreen(
             }
         }
 
-        items(visibleSessions, key = { it.id }) { session ->
-            FeedSessionCard(
-                session = session,
-                onToggleKudos = { viewModel.repository.toggleKudos(session.id) },
-                onOpenComments = { commentsTarget = session },
-                onOpenStudio = { viewModel.openStudio(session) },
-            )
+        if (visibleSessions.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = LatentColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, LatentColors.Border, RoundedCornerShape(26.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Nothing shared here yet",
+                            fontFamily = GambarinoSerif,
+                            fontSize = 24.sp,
+                            color = LatentColors.Paper,
+                        )
+                        Text(
+                            text = "Complete a focus session with Friends or Study group visibility, or join a group in Compete to see teammates' timelapses.",
+                            fontSize = 14.sp,
+                            color = LatentColors.Text2,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        } else {
+            items(visibleSessions, key = { it.id }) { session ->
+                FeedSessionCard(
+                    session = session,
+                    onToggleKudos = { viewModel.repository.toggleKudos(session) },
+                    onOpenComments = { commentsTarget = session },
+                    onOpenStudio = { viewModel.openStudio(session) },
+                )
+            }
         }
 
         item { Spacer(Modifier.height(12.dp)) }
     }
 
     commentsTarget?.let { target ->
-        val fresh = persisted.sessions.find { it.id == target.id } ?: target
+        val fresh = allFeed.find { it.id == target.id } ?: target
         CommentsBottomSheet(
             session = fresh,
-            onSendComment = { text -> viewModel.repository.addComment(fresh.id, text) },
+            onSendComment = { text -> viewModel.repository.addComment(fresh, text) },
             onDismiss = { commentsTarget = null },
         )
     }

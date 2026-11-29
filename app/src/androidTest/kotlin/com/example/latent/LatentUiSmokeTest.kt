@@ -11,10 +11,7 @@ class LatentUiSmokeTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun launches_recordScreenVisible() {
-        composeRule.onNodeWithText("Record").assertExists()
-        composeRule.onNodeWithText("Compete").assertExists()
-        composeRule.onNodeWithText("Feed").assertExists()
-        composeRule.onNodeWithText("Track").assertExists()
+    fun launches_showsLoginOrMainScreen() {
+        composeRule.onNodeWithText("Continue with Google").assertExists()
     }
 }
