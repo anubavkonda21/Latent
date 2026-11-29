@@ -387,7 +387,7 @@ class LatentRepository(private val context: Context) {
 
     fun addComment(session: FocusSession, text: String) {
         val uid = activeUid ?: return
-        val trimmed = text.trim()
+        val trimmed = text.trim().take(280)
         if (trimmed.isEmpty()) return
         val handle = _state.value.userHandle
         val comment = SessionComment(

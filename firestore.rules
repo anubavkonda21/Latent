@@ -359,7 +359,10 @@ service cloud.firestore {
 
     // Competitive study groups
     match /groups/{groupId} {
-      allow read: if isAuthenticated();
+      allow get: if isAuthenticated() &&
+        (request.auth.uid in resource.data.memberUids);
+      allow list: if isAuthenticated() &&
+        request.query.limit <= 1;
       allow create: if isAuthenticated() &&
         request.resource.data.ownerUid == request.auth.uid &&
         request.auth.uid in request.resource.data.memberUids &&
@@ -369,13 +372,26 @@ service cloud.firestore {
         areImmutableFieldsUnchanged(['id', 'ownerUid', 'inviteCode', 'createdAtMillis']) &&
         resource.data.ownerUid in request.resource.data.memberUids &&
         (
-          request.auth.uid in resource.data.memberUids ||
+          resource.data.ownerUid == request.auth.uid ||
           (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids']) &&
-            !(request.auth.uid in resource.data.memberUids) &&
-            request.auth.uid in request.resource.data.memberUids &&
-            request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
-            request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+            (
+              // Non-member joining by adding only themselves
+              (
+                !(request.auth.uid in resource.data.memberUids) &&
+                request.auth.uid in request.resource.data.memberUids &&
+                request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+                request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+              ) ||
+              // Existing non-owner member leaving by removing only themselves
+              (
+                request.auth.uid in resource.data.memberUids &&
+                request.auth.uid != resource.data.ownerUid &&
+                !(request.auth.uid in request.resource.data.memberUids) &&
+                resource.data.memberUids.hasAll(request.resource.data.memberUids) &&
+                resource.data.memberUids.size() == request.resource.data.memberUids.size() + 1
+              )
+            )
           )
         );
       allow delete: if isAuthenticated() &&
@@ -409,7 +425,53 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['id', 'authorUid']) &&
           (
             resource.data.authorUid == request.auth.uid ||
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kudosUids', 'comments'])
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kudosUids', 'comments']) &&
+              (
+                !('kudosUids' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                (
+                  'kudosUids' in request.resource.data &&
+                  (
+                    (
+                      !('kudosUids' in resource.data) &&
+                      request.resource.data.kudosUids.size() == 1 &&
+                      request.auth.uid in request.resource.data.kudosUids
+                    ) ||
+                    (
+                      'kudosUids' in resource.data &&
+                      (
+                        (
+                          !(request.auth.uid in resource.data.kudosUids) &&
+                          request.auth.uid in request.resource.data.kudosUids &&
+                          request.resource.data.kudosUids.hasAll(resource.data.kudosUids) &&
+                          request.resource.data.kudosUids.size() == resource.data.kudosUids.size() + 1
+                        ) ||
+                        (
+                          request.auth.uid in resource.data.kudosUids &&
+                          !(request.auth.uid in request.resource.data.kudosUids) &&
+                          resource.data.kudosUids.hasAll(request.resource.data.kudosUids) &&
+                          resource.data.kudosUids.size() == request.resource.data.kudosUids.size() + 1
+                        )
+                      )
+                    )
+                  )
+                )
+              ) &&
+              (
+                !('comments' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                (
+                  'comments' in request.resource.data &&
+                  (
+                    (!('comments' in resource.data) && request.resource.data.comments.size() == 1) ||
+                    (
+                      'comments' in resource.data &&
+                      request.resource.data.comments.hasAll(resource.data.comments) &&
+                      request.resource.data.comments.size() == resource.data.comments.size() + 1
+                    )
+                  )
+                )
+              )
+            )
           );
         allow delete: if isAuthenticated() &&
           resource.data.authorUid == request.auth.uid;
