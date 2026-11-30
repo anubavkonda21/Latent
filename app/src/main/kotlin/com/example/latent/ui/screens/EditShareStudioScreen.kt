@@ -33,11 +33,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +53,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.example.latent.ui.theme.GambarinoSerif
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,6 +119,7 @@ fun EditShareStudioScreen(
     var isPlaying by remember { mutableStateOf(true) }
     var playbackProgress by remember { mutableFloatStateOf(0f) }
     var isExporting by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     var stripThumbnails by remember(session.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     LaunchedEffect(session.id) {
@@ -171,17 +176,39 @@ fun EditShareStudioScreen(
                     Text("Post it anywhere", style = LatentText.DisplaySerif.copy(fontSize = 22.sp), color = LatentColors.Paper)
                 }
 
-                IconButton(
-                    onClick = {
-                        persistEdits()
-                        onClose()
-                    },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Accent),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Check, contentDescription = "Done", tint = LatentColors.OnAccent)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF3A1E1E))
+                            .clickable { showDeleteConfirm = true },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete video",
+                            tint = Color(0xFFFF6B6B),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Accent)
+                            .clickable {
+                                persistEdits()
+                                onClose()
+                            },
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Done", tint = LatentColors.OnAccent)
+                    }
                 }
             }
 
@@ -634,7 +661,55 @@ fun EditShareStudioScreen(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+
+            TextButton(onClick = { showDeleteConfirm = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = Color(0xFFFF6B6B),
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Delete video",
+                    color = Color(0xFFFF6B6B),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                )
+            }
+
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = LatentColors.Surface,
+            titleContentColor = LatentColors.Paper,
+            textContentColor = LatentColors.Text2,
+            title = { Text("Delete this video?", fontFamily = GambarinoSerif, fontSize = 22.sp) },
+            text = {
+                Text(
+                    "This will permanently remove this ${session.tag} session (${Formatters.formatHoursMinutes((session.durationSeconds / 60).coerceAtLeast(1))}) and its timelapse frames. This can't be undone.",
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    viewModel.repository.deleteSession(session)
+                    onClose()
+                }) {
+                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel", color = LatentColors.Paper)
+                }
+            },
+        )
     }
 }

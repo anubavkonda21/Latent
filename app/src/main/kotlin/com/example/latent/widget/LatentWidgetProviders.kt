@@ -82,7 +82,7 @@ class FocusStatsWidgetProvider : AppWidgetProvider() {
                 val focusText = Formatters.formatHoursMinutes(snapshot.todayMinutes)
                 val goalText = Formatters.formatHoursMinutes(snapshot.goalMinutes)
                 val sessionsLabel = if (snapshot.todaySessionsCount == 1) "1 session" else "${snapshot.todaySessionsCount} sessions"
-                views.setTextViewText(R.id.widget_focus_streak, "${snapshot.streakWeeks}w streak")
+                views.setTextViewText(R.id.widget_focus_streak, "${snapshot.streakWeeks}d streak")
                 views.setTextViewText(R.id.widget_focus_time, focusText)
                 views.setTextViewText(R.id.widget_focus_goal, "Goal $goalText · $sessionsLabel")
             }

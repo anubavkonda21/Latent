@@ -39,6 +39,9 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
@@ -60,6 +63,8 @@ class LatentRepository(private val context: Context) {
     private var nudgesReg: ListenerRegistration? = null
     private val groupRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
     private val feedByGroup = mutableMapOf<String, List<FocusSession>>()
+    private val pendingDeleteIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val pendingUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val _state = MutableStateFlow(LatentPersistedState())
     val state: StateFlow<LatentPersistedState> = _state.asStateFlow()
@@ -80,6 +85,8 @@ class LatentRepository(private val context: Context) {
         clearListeners()
         activeUid = nextUid
         feedByGroup.clear()
+        pendingDeleteIds.clear()
+        pendingUploadIds.clear()
         _feedSessions.value = emptyList()
         _liveFriends.value = emptyList()
         _activeNudge.value = null
@@ -216,7 +223,7 @@ class LatentRepository(private val context: Context) {
 
         updateAndPersist { st ->
             val updatedSessions = listOf(session) + st.sessions
-            val streak = computeWeeklyStreak(updatedSessions)
+            val streak = computeDailyStreak(updatedSessions)
             st.copy(
                 sessions = updatedSessions,
                 streakWeeks = streak,
@@ -225,12 +232,14 @@ class LatentRepository(private val context: Context) {
         rebuildCombinedFeed()
 
         if (uid.isNotBlank()) {
+            pendingUploadIds.add(session.id)
             scope.launch {
                 try {
                     db.collection("users").document(uid)
                         .collection("sessions").document(session.id)
                         .set(sessionToFirestoreMap(session, uid))
                         .await()
+                    pendingUploadIds.remove(session.id)
 
                     db.collection("users").document(uid)
                         .update(
@@ -240,8 +249,10 @@ class LatentRepository(private val context: Context) {
                             )
                         )
 
-                    if (visibility == SessionVisibility.GROUP && current.groupIds.isNotEmpty()) {
+                    if (_state.value.groupIds.isNotEmpty()) {
                         syncMyGroupMemberStats(uid)
+                    }
+                    if (visibility == SessionVisibility.GROUP && current.groupIds.isNotEmpty()) {
                         val targetGroupId = activeGroupId ?: current.groupIds.first()
                         db.collection("groups").document(targetGroupId)
                             .collection("feed").document(session.id)
@@ -250,6 +261,7 @@ class LatentRepository(private val context: Context) {
                         setLiveRecordingStatus(false, null, null)
                     }
                 } catch (_: Exception) {
+                    pendingUploadIds.remove(session.id)
                 }
             }
         }
@@ -266,10 +278,13 @@ class LatentRepository(private val context: Context) {
         visibility: SessionVisibility,
         caption: String,
     ) {
+        val previous = _state.value.sessions.find { it.id == sessionId }
         updateAndPersist { st ->
+            val fallbackGid = st.activeGroupId.takeIf { it.isNotBlank() } ?: st.groupIds.firstOrNull()
             st.copy(
                 sessions = st.sessions.map { s ->
                     if (s.id == sessionId) {
+                        val nextGroupId = if (visibility == SessionVisibility.GROUP) (s.groupId ?: fallbackGid) else null
                         s.copy(
                             stickerStyle = stickerStyle,
                             timerOverlayStyle = timerOverlayStyle,
@@ -278,10 +293,16 @@ class LatentRepository(private val context: Context) {
                             playbackSpeed = playbackSpeed,
                             visibility = visibility,
                             caption = caption,
+                            groupId = nextGroupId,
                         )
                     } else s
                 }
             )
+        }
+        if (visibility != SessionVisibility.GROUP) {
+            previous?.groupId?.let { prevGid ->
+                feedByGroup[prevGid] = feedByGroup[prevGid]?.filterNot { it.id == sessionId } ?: emptyList()
+            }
         }
         rebuildCombinedFeed()
 
@@ -293,7 +314,7 @@ class LatentRepository(private val context: Context) {
                     .collection("sessions").document(sessionId)
                     .set(sessionToFirestoreMap(updated, uid), SetOptions.merge())
 
-                val gid = updated.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
+                val gid = updated.groupId ?: previous?.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
                 if (gid != null) {
                     if (visibility == SessionVisibility.GROUP) {
                         db.collection("groups").document(gid)
@@ -313,20 +334,28 @@ class LatentRepository(private val context: Context) {
     /** Delete a session owned by the current user from local state, Firestore user doc, and group feed. */
     fun deleteSession(session: FocusSession) {
         val uid = activeUid ?: return
+        pendingDeleteIds.add(session.id)
+        pendingUploadIds.remove(session.id)
 
-        // 1. Remove from local state
+        // 1. Remove from local state & cached group feeds immediately
+        feedByGroup.forEach { (gid, list) ->
+            feedByGroup[gid] = list.filterNot { it.id == session.id }
+        }
         updateAndPersist { st ->
             val updatedSessions = st.sessions.filter { it.id != session.id }
             st.copy(
                 sessions = updatedSessions,
-                streakWeeks = computeWeeklyStreak(updatedSessions),
+                streakWeeks = computeDailyStreak(updatedSessions),
             )
         }
         rebuildCombinedFeed()
 
-        // 2. Remove from Firestore
+        // 2. Clean up local frames & remove from Firestore
         scope.launch {
             try {
+                session.framePaths.forEach { path ->
+                    runCatching { File(path).delete() }
+                }
                 // Delete from user's sessions subcollection
                 db.collection("users").document(uid)
                     .collection("sessions").document(session.id)
@@ -356,6 +385,8 @@ class LatentRepository(private val context: Context) {
                     syncMyGroupMemberStats(uid)
                 }
             } catch (_: Exception) {
+            } finally {
+                pendingDeleteIds.remove(session.id)
             }
         }
     }
@@ -725,18 +756,26 @@ class LatentRepository(private val context: Context) {
         return cells
     }
 
-    fun computeWeeklyStreak(sessions: List<FocusSession>): Int {
+    /** Compute consecutive active focus days ending today (or yesterday if today has no session yet). */
+    fun computeDailyStreak(sessions: List<FocusSession>): Int {
         if (sessions.isEmpty()) return 0
-        val heat = computeHeatmapHours(sessions)
-        val weeks = heat.chunked(7).asReversed() // newest week first
+        val zone = ZoneId.systemDefault()
+        val activeDays = sessions
+            .filter { it.durationSeconds > 0 }
+            .map { Instant.ofEpochMilli(it.startedAtMillis).atZone(zone).toLocalDate() }
+            .toHashSet()
+        if (activeDays.isEmpty()) return 0
+
+        val today = LocalDate.now(zone)
+        var cursor = when {
+            today in activeDays -> today
+            today.minusDays(1) in activeDays -> today.minusDays(1)
+            else -> return 0
+        }
         var streak = 0
-        for (week in weeks) {
-            val qualifiedDays = week.count { it * 60f >= 25f }
-            if (qualifiedDays >= 3) {
-                streak++
-            } else {
-                break
-            }
+        while (cursor in activeDays) {
+            streak++
+            cursor = cursor.minusDays(1)
         }
         return streak
     }
@@ -829,22 +868,28 @@ class LatentRepository(private val context: Context) {
                         trimEndFrac = (doc.getDouble("trimEndFrac") ?: 1.0).toFloat(),
                         playbackSpeed = (doc.getDouble("playbackSpeed") ?: 1.0).toFloat(),
                         caption = doc.getString("caption") ?: "",
+                        groupId = existing?.groupId,
                         createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
                     )
-                }.sortedByDescending { it.startedAtMillis }
+                }.filter { !pendingDeleteIds.contains(it.id) }
+                    .sortedByDescending { it.startedAtMillis }
 
                 updateAndPersist { st ->
                     val merged = if (remoteSessions.isNotEmpty() || !snap.metadata.isFromCache) {
-                        // Keep any just-created local session not yet in snapshot
+                        // Keep only genuinely pending local uploads not yet reflected in Firestore
                         val remoteIds = remoteSessions.map { it.id }.toSet()
-                        val unsyncedLocal = st.sessions.filter { !remoteIds.contains(it.id) }
+                        val unsyncedLocal = st.sessions.filter {
+                            !remoteIds.contains(it.id) &&
+                                !pendingDeleteIds.contains(it.id) &&
+                                pendingUploadIds.contains(it.id)
+                        }
                         (unsyncedLocal + remoteSessions).sortedByDescending { it.startedAtMillis }
                     } else {
-                        st.sessions
+                        st.sessions.filter { !pendingDeleteIds.contains(it.id) }
                     }
                     st.copy(
                         sessions = merged,
-                        streakWeeks = computeWeeklyStreak(merged),
+                        streakWeeks = computeDailyStreak(merged),
                     )
                 }
                 rebuildCombinedFeed()
@@ -879,7 +924,21 @@ class LatentRepository(private val context: Context) {
 
             regs += db.collection("groups").document(gid)
                 .addSnapshotListener { snap, _ ->
-                    if (snap == null || !snap.exists()) return@addSnapshotListener
+                    if (snap == null) return@addSnapshotListener
+                    if (!snap.exists()) {
+                        if (!snap.metadata.isFromCache) {
+                            groupRegs.remove(gid)?.forEach { it.remove() }
+                            feedByGroup.remove(gid)
+                            updateAndPersist { st ->
+                                val nextGroups = st.groups.filterNot { it.id == gid }
+                                val nextIds = st.groupIds.filterNot { it == gid }
+                                val nextActive = if (st.activeGroupId == gid) nextGroups.firstOrNull()?.id.orEmpty() else st.activeGroupId
+                                st.copy(groups = nextGroups, groupIds = nextIds, activeGroupId = nextActive)
+                            }
+                            rebuildCombinedFeed()
+                        }
+                        return@addSnapshotListener
+                    }
                     val group = StudyGroup(
                         id = snap.getString("id") ?: snap.id,
                         name = snap.getString("name") ?: "Study group",

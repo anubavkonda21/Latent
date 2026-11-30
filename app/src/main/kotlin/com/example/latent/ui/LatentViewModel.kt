@@ -161,7 +161,11 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleCameraOn() {
-        _recorder.update { it.copy(isCameraOn = !it.isCameraOn) }
+        val nextOn = !_recorder.value.isCameraOn
+        _recorder.update { it.copy(isCameraOn = nextOn) }
+        if (!nextOn && _recorder.value.phase == RecordingPhase.RECORDING) {
+            pauseRecording(reason = "Camera turned off · session paused")
+        }
     }
 
     fun flipCamera() {
@@ -180,6 +184,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startRecording() {
+        if (!_recorder.value.isCameraOn) return
         val sessionId = "rec-${System.currentTimeMillis()}"
         val dir = repository.timelapseDirFor(sessionId)
         captureBuffer = TimelapseCaptureBuffer(dir)
@@ -223,6 +228,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resumeRecording() {
         if (_recorder.value.phase != RecordingPhase.PAUSED) return
+        if (!_recorder.value.isCameraOn) return
         idleDimSeconds = 0
         _recorder.update {
             it.copy(
@@ -267,7 +273,12 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             useFrontCamera = snap.useFrontCamera,
             goalSeconds = st.goalMinutes * 60,
         )
-        _studioSession.value = saved
+        if (snap.isCameraOn) {
+            _studioSession.value = saved
+        } else {
+            val mins = (finalDuration / 60).coerceAtLeast(1)
+            repository.showTransientBanner(st.userHandle, "Focus timer saved (${Formatters.formatHoursMinutes(mins)})")
+        }
         return saved
     }
 
@@ -305,14 +316,11 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val clockText = Formatters.formatHms(snap.elapsedSeconds)
-        val fgPkg = if (st.appBlockerEnabled) AppBlockerManager.detectForegroundPackage(ctx) else null
-        val blockedMatch = st.blockedApps.find { it.isBlocked && it.packageName == fgPkg }
-
         pauseRecording(
             reason = "You left Latent · session paused at $clockText",
-            blockedAppName = blockedMatch?.appName,
+            blockedAppName = null,
         )
-        AppBlockerManager.notifyFocusShieldTriggered(ctx, blockedMatch?.appName, clockText)
+        AppBlockerManager.notifySessionPaused(ctx, clockText)
     }
 
     fun onAppForegrounded() {
@@ -413,22 +421,6 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                                         elapsedSeconds = nextElapsed,
                                         isDimmed = if (shouldAutoDim) true else it.isDimmed,
                                     )
-                                }
-                            }
-                        }
-
-                        if (st.appBlockerEnabled && snap.elapsedSeconds % 3 == 0) {
-                            val ctx = getApplication<Application>()
-                            val fg = AppBlockerManager.detectForegroundPackage(ctx, 4_000L)
-                            if (fg != null && fg != ctx.packageName) {
-                                val blocked = st.blockedApps.find { it.isBlocked && it.packageName == fg }
-                                if (blocked != null) {
-                                    val clk = Formatters.formatHms(snap.elapsedSeconds)
-                                    pauseRecording(
-                                        reason = "Blocked app (${blocked.appName}) opened · paused at $clk",
-                                        blockedAppName = blocked.appName,
-                                    )
-                                    AppBlockerManager.notifyFocusShieldTriggered(ctx, blocked.appName, clk)
                                 }
                             }
                         }

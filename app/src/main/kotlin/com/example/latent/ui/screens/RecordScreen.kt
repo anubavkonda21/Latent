@@ -48,7 +48,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
@@ -109,7 +109,7 @@ import kotlin.math.sin
 @Composable
 fun RecordScreen(
     viewModel: LatentViewModel,
-    onOpenBlockerSettings: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -128,14 +128,21 @@ fun RecordScreen(
         hasCameraPermission = granted
     }
 
+    // Explicitly unbind all CameraX use cases whenever Camera is toggled OFF
+    LaunchedEffect(recorder.isCameraOn) {
+        if (!recorder.isCameraOn) {
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                runCatching { future.get().unbindAll() }
+            }, ContextCompat.getMainExecutor(context))
+        }
+    }
+
     var showTagSheet by remember { mutableStateOf(false) }
     var showVisibilitySheet by remember { mutableStateOf(false) }
 
     val selectedTag = remember(persisted.tags, persisted.selectedTagName) {
         persisted.tags.find { it.name == persisted.selectedTagName } ?: persisted.tags.first()
-    }
-    val blockedCount = remember(persisted.blockedApps) {
-        persisted.blockedApps.count { it.isBlocked }
     }
 
     val displaySeconds = remember(recorder) {
@@ -280,33 +287,22 @@ fun RecordScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Focus Shield button
-                    Surface(
-                        shape = CircleShape,
-                        color = LatentColors.Surface.copy(alpha = 0.85f),
+                    // Settings button
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Surface.copy(alpha = 0.85f))
                             .border(1.dp, LatentColors.BorderStrong, CircleShape)
-                            .clickable { onOpenBlockerSettings() },
+                            .clickable { onOpenSettings() },
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = "App blocker",
-                                tint = if (persisted.appBlockerEnabled && blockedCount > 0) LatentColors.Accent else LatentColors.Text3,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (persisted.appBlockerEnabled && blockedCount > 0) "$blockedCount" else "Off",
-                                style = LatentText.MonoLabel,
-                                color = LatentColors.Paper,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
 
                     // Camera On / Off toggle
@@ -509,11 +505,7 @@ fun RecordScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = if (recorder.blockedAppWarning != null) {
-                                            "Blocked app opened"
-                                        } else {
-                                            "You left Latent"
-                                        },
+                                        text = "You left Latent",
                                         fontFamily = InstrumentSans,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
@@ -539,13 +531,13 @@ fun RecordScreen(
 
             Spacer(Modifier.weight(1f))
 
-            // Subtle honest-clock / battery hint when idle
+            // Subtle honest-clock / camera-off hint when idle
             if (recorder.phase == RecordingPhase.IDLE) {
                 Text(
                     text = if (recorder.isCameraOn) {
                         "Switch apps and the clock stops · screen auto-dims to save battery"
                     } else {
-                        "Camera-off focus timer · lock your phone and the clock keeps going"
+                        "Camera is off · turn on the camera button above to start a session"
                     },
                     fontSize = 12.sp,
                     color = LatentColors.Text2.copy(alpha = 0.85f),
@@ -598,16 +590,23 @@ fun RecordScreen(
                     ) {
                         Button(
                             onClick = { viewModel.resumeRecording() },
+                            enabled = recorder.isCameraOn,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = LatentColors.Paper,
                                 contentColor = LatentColors.Bg,
+                                disabledContainerColor = LatentColors.Control,
+                                disabledContentColor = LatentColors.Text3,
                             ),
                             shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp),
                         ) {
-                            Text("Resume", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                text = if (recorder.isCameraOn) "Resume" else "Camera off",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                            )
                         }
                         Button(
                             onClick = { viewModel.finishRecording() },
@@ -628,12 +627,16 @@ fun RecordScreen(
                     }
                 }
             } else {
+                val canStart = recorder.phase != RecordingPhase.IDLE || recorder.isCameraOn
                 RecordDialControl(
                     isRecording = recorder.phase == RecordingPhase.RECORDING,
+                    enabled = canStart,
                     elapsedSeconds = recorder.elapsedSeconds,
                     onClick = {
                         if (recorder.phase == RecordingPhase.IDLE) {
-                            viewModel.startRecording()
+                            if (recorder.isCameraOn) {
+                                viewModel.startRecording()
+                            }
                         } else {
                             viewModel.pauseRecording()
                         }
@@ -641,9 +644,13 @@ fun RecordScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = if (recorder.phase == RecordingPhase.IDLE) "TAP TO RECORD" else "TAP TO PAUSE",
+                    text = when {
+                        recorder.phase != RecordingPhase.IDLE -> "TAP TO PAUSE"
+                        recorder.isCameraOn -> "TAP TO RECORD"
+                        else -> "TURN ON CAMERA TO RECORD"
+                    },
                     style = LatentText.MonoLabel,
-                    color = LatentColors.Text3,
+                    color = if (canStart) LatentColors.Text3 else LatentColors.Recording.copy(alpha = 0.85f),
                 )
             }
         }
@@ -753,12 +760,15 @@ private fun RecordingStatusPill(
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isPaused) LatentColors.Text2
-                        else LatentColors.Recording.copy(alpha = alpha)
+                        when {
+                            isPaused -> LatentColors.Text2
+                            isCameraOn -> LatentColors.Recording.copy(alpha = alpha)
+                            else -> LatentColors.Accent.copy(alpha = alpha)
+                        }
                     )
             )
             Text(
-                text = if (isPaused) "PAUSED" else if (isCameraOn) "REC · ${frames}F" else "FOCUS",
+                text = if (isPaused) "PAUSED" else if (isCameraOn) "REC · ${frames}F" else "TIMER",
                 style = LatentText.MonoLabel,
                 color = LatentColors.Paper,
             )
@@ -769,6 +779,7 @@ private fun RecordingStatusPill(
 @Composable
 private fun RecordDialControl(
     isRecording: Boolean,
+    enabled: Boolean,
     elapsedSeconds: Int,
     onClick: () -> Unit,
 ) {
@@ -789,6 +800,7 @@ private fun RecordDialControl(
         modifier = Modifier
             .size(104.dp)
             .clickable(
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
@@ -810,7 +822,11 @@ private fun RecordDialControl(
                 val x2 = cx + (outerR * cos(angleRad)).toFloat()
                 val y2 = cy + (outerR * sin(angleRad)).toFloat()
                 drawLine(
-                    color = if (lit) LatentColors.Accent else LatentColors.Paper.copy(alpha = 0.28f),
+                    color = when {
+                        lit -> LatentColors.Accent
+                        enabled -> LatentColors.Paper.copy(alpha = 0.28f)
+                        else -> LatentColors.Paper.copy(alpha = 0.12f)
+                    },
                     start = Offset(x1, y1),
                     end = Offset(x2, y2),
                     strokeWidth = 2.dp.toPx(),
@@ -823,7 +839,7 @@ private fun RecordDialControl(
             modifier = Modifier
                 .size(innerSize)
                 .clip(RoundedCornerShape(cornerRadius))
-                .background(LatentColors.Accent),
+                .background(if (enabled) LatentColors.Accent else LatentColors.Accent.copy(alpha = 0.28f)),
         )
     }
 }
@@ -850,16 +866,35 @@ private fun CameraFocusPreview(
     val executor = remember { Executors.newSingleThreadExecutor() }
     val latestIsRecording = remember { mutableStateOf(isRecording) }
     latestIsRecording.value = isRecording
+    val boundProvider = remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val boundPreview = remember { mutableStateOf<Preview?>(null) }
+    val boundAnalysis = remember { mutableStateOf<ImageAnalysis?>(null) }
+    val isDisposed = remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            isDisposed.value = true
+            runCatching { boundAnalysis.value?.clearAnalyzer() }
+            runCatching { boundPreview.value?.surfaceProvider = null }
+            runCatching { boundProvider.value?.unbindAll() }
+            boundAnalysis.value = null
+            boundPreview.value = null
+            boundProvider.value = null
+            executor.shutdownNow()
+        }
     }
 
     LaunchedEffect(useFrontCamera) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
+            if (isDisposed.value || executor.isShutdown) return@addListener
             try {
                 val cameraProvider = providerFuture.get()
+                if (isDisposed.value) {
+                    cameraProvider.unbindAll()
+                    return@addListener
+                }
+                boundProvider.value = cameraProvider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
@@ -868,12 +903,15 @@ private fun CameraFocusPreview(
                     .build()
                     .also { imgAnalysis ->
                         imgAnalysis.setAnalyzer(executor) { image ->
-                            if (latestIsRecording.value) {
+                            if (!isDisposed.value && latestIsRecording.value) {
                                 onAnalyzeFrame(image)
                             }
                             image.close()
                         }
                     }
+
+                boundPreview.value = preview
+                boundAnalysis.value = analysis
 
                 val selector = if (useFrontCamera && cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
                     CameraSelector.DEFAULT_FRONT_CAMERA

@@ -16,13 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -44,10 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.latent.blocker.AppBlockerManager
 import com.example.latent.ui.LatentViewModel
 import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.InstrumentSans
@@ -64,22 +62,6 @@ fun SettingsAndBlockerScreen(
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
 
     var handleDraft by remember(persisted.userHandle) { mutableStateOf(persisted.userHandle) }
-    var hasUsageStats by remember { mutableStateOf(AppBlockerManager.hasUsageStatsPermission(context)) }
-    val installedApps = remember { AppBlockerManager.queryInstalledUserApps(context) }
-
-    val mergedApps = remember(persisted.blockedApps, installedApps) {
-        val known = persisted.blockedApps.associateBy { it.packageName }.toMutableMap()
-        installedApps.forEach { app ->
-            if (!known.containsKey(app.packageName)) {
-                known[app.packageName] = com.example.latent.model.BlockedAppConfig(
-                    packageName = app.packageName,
-                    appName = app.label,
-                    isBlocked = false,
-                )
-            }
-        }
-        known.values.sortedWith(compareByDescending<com.example.latent.model.BlockedAppConfig> { it.isBlocked }.thenBy { it.appName })
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -95,10 +77,17 @@ fun SettingsAndBlockerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("ACCOUNT & RULES", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Text("Settings & App Blocker", style = LatentText.DisplaySerif, color = LatentColors.Paper)
+                    Text(
+                        text = "Settings",
+                        style = LatentText.DisplaySerif.copy(fontSize = 28.sp),
+                        color = LatentColors.Paper,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                Spacer(Modifier.width(12.dp))
                 IconButton(
                     onClick = {
                         viewModel.repository.updateSettings(userHandle = handleDraft)
@@ -153,8 +142,8 @@ fun SettingsAndBlockerScreen(
 
                     OutlinedButton(
                         onClick = {
-                            onClose()
                             viewModel.signOut(context)
+                            onClose()
                         },
                         shape = CircleShape,
                         modifier = Modifier.fillMaxWidth(),
@@ -166,36 +155,42 @@ fun SettingsAndBlockerScreen(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Sign out & switch Google account", color = LatentColors.Recording, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Sign out & switch Google account",
+                            color = LatentColors.Recording,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
         }
 
-        // Profile Handle & Pomodoro
+        // Profile & Focus Settings Card
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = LatentColors.Surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, LatentColors.Border, RoundedCornerShape(22.dp)),
+                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(22.dp)),
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text("YOUR PROFILE", style = LatentText.MonoLabel, color = LatentColors.Text3)
                     OutlinedTextField(
                         value = handleDraft,
-                        onValueChange = { handleDraft = it },
-                        label = { Text("Handle (@)", color = LatentColors.Text2) },
+                        onValueChange = { handleDraft = it.lowercase().replace(" ", "") },
+                        label = { Text("Handle (@)") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = LatentColors.Accent,
                             unfocusedBorderColor = LatentColors.BorderStrong,
                             focusedTextColor = LatentColors.Paper,
                             unfocusedTextColor = LatentColors.Paper,
+                            focusedLabelColor = LatentColors.Accent,
+                            unfocusedLabelColor = LatentColors.Text3,
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -233,7 +228,7 @@ fun SettingsAndBlockerScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Honest clock on app switch", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = LatentColors.Paper)
-                            Text("Switch apps and the timer pauses automatically", fontSize = 12.sp, color = LatentColors.Text2)
+                            Text("Switch out of Latent and your timer pauses immediately", fontSize = 12.sp, color = LatentColors.Text2)
                         }
                         Switch(
                             checked = persisted.pauseOnAppSwitch,
@@ -271,98 +266,6 @@ fun SettingsAndBlockerScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Distracting App Blocker
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = LatentColors.Surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(22.dp)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = LatentColors.Accent, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Distracting app blocker", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = LatentColors.Paper)
-                            Text("Pick the apps that pull you away while recording", fontSize = 12.sp, color = LatentColors.Text2)
-                        }
-                        Switch(
-                            checked = persisted.appBlockerEnabled,
-                            onCheckedChange = { viewModel.repository.updateSettings(appBlockerEnabled = it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = LatentColors.OnAccent, checkedTrackColor = LatentColors.Accent),
-                        )
-                    }
-
-                    if (!hasUsageStats) {
-                        Button(
-                            onClick = {
-                                AppBlockerManager.openUsageStatsSettings(context)
-                                hasUsageStats = AppBlockerManager.hasUsageStatsPermission(context)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = LatentColors.Accent,
-                                contentColor = LatentColors.OnAccent,
-                            ),
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Grant Usage Access for Live Shield", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    } else {
-                        Text(
-                            text = "USAGE ACCESS GRANTED · FOCUS SHIELD ACTIVE",
-                            style = LatentText.MonoLabel,
-                            color = LatentColors.Success,
-                        )
-                    }
-                }
-            }
-        }
-
-        items(mergedApps, key = { it.packageName }) { app ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = LatentColors.Surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, LatentColors.Border, RoundedCornerShape(16.dp))
-                    .clickable { viewModel.repository.toggleBlockedApp(app.packageName, app.appName) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = app.appName,
-                            fontFamily = InstrumentSans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            color = LatentColors.Paper,
-                        )
-                        Text(
-                            text = app.packageName,
-                            style = LatentText.MonoLabel,
-                            color = LatentColors.Text3,
-                        )
-                    }
-                    Switch(
-                        checked = app.isBlocked,
-                        onCheckedChange = { viewModel.repository.toggleBlockedApp(app.packageName, app.appName) },
-                        colors = SwitchDefaults.colors(checkedThumbColor = LatentColors.OnAccent, checkedTrackColor = LatentColors.Accent),
-                    )
                 }
             }
         }

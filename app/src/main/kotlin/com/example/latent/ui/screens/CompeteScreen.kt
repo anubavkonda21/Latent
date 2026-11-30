@@ -780,6 +780,9 @@ private fun LeaderboardRow(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     color = LatentColors.Paper,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (member.isCurrentUser) {
                     Surface(
@@ -835,7 +838,7 @@ private fun LeaderboardRow(
                         modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = "${member.streakWeeks}w",
+                        text = "${member.streakWeeks}d",
                         style = LatentText.MonoLabel,
                         color = LatentColors.Text3,
                         maxLines = 1,

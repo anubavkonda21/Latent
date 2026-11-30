@@ -123,7 +123,7 @@ fun MainNavigation(
                 when (LatentTab.entries[selectedTab]) {
                     LatentTab.RECORD -> RecordScreen(
                         viewModel = viewModel,
-                        onOpenBlockerSettings = { showSettings = true },
+                        onOpenSettings = { showSettings = true },
                     )
                     LatentTab.COMPETE -> CompeteScreen(viewModel = viewModel)
                     LatentTab.FEED -> FeedScreen(viewModel = viewModel)

@@ -23,13 +23,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +64,12 @@ import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
 import com.example.latent.util.Formatters
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
 import java.util.Calendar
 
 @Composable
@@ -75,13 +86,14 @@ fun TrackScreen(
 
     val mySessions = persisted.sessions
     val totalUserMinutes = remember(mySessions) {
-        mySessions.sumOf { (it.durationSeconds / 60).coerceAtLeast(1) }
+        val totalSec = mySessions.sumOf { it.durationSeconds }
+        if (totalSec > 0 && totalSec < 60) 1 else totalSec / 60
     }
     val liveHeatmap = remember(mySessions) {
         viewModel.repository.computeHeatmapHours(mySessions)
     }
     val streakWeeks = remember(mySessions) {
-        viewModel.repository.computeWeeklyStreak(mySessions)
+        viewModel.repository.computeDailyStreak(mySessions)
     }
 
     LazyColumn(
@@ -247,7 +259,7 @@ fun TrackScreen(
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "${streakWeeks}w",
+                                        text = "${streakWeeks}d",
                                         style = LatentText.MonoLabel,
                                         color = LatentColors.Paper,
                                     )
@@ -282,10 +294,42 @@ fun TrackScreen(
                         }
                     }
 
+                    var deleteHistoryTarget by remember { mutableStateOf<FocusSession?>(null) }
+
                     HistoryGrid(
                         sessions = filtered,
                         onClickSession = { viewModel.openStudio(it) },
+                        onDeleteSession = { deleteHistoryTarget = it },
                     )
+
+                    deleteHistoryTarget?.let { target ->
+                        AlertDialog(
+                            onDismissRequest = { deleteHistoryTarget = null },
+                            containerColor = LatentColors.Surface,
+                            titleContentColor = LatentColors.Paper,
+                            textContentColor = LatentColors.Text2,
+                            title = { Text("Delete video?", fontFamily = GambarinoSerif, fontSize = 22.sp) },
+                            text = {
+                                Text(
+                                    "This will permanently delete this ${target.tag} session (${Formatters.formatHoursMinutes((target.durationSeconds / 60).coerceAtLeast(1))}) from your history.",
+                                    fontSize = 14.sp,
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    viewModel.repository.deleteSession(target)
+                                    deleteHistoryTarget = null
+                                }) {
+                                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { deleteHistoryTarget = null }) {
+                                    Text("Cancel", color = LatentColors.Paper)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -323,7 +367,8 @@ private fun NumbersAnalyticsPanel(
         mySessions.filter { it.startedAtMillis >= cutoff }
     }
 
-    val totalMin = filtered.sumOf { (it.durationSeconds / 60).coerceAtLeast(1) }
+    val totalSeconds = filtered.sumOf { it.durationSeconds }
+    val totalMin = if (totalSeconds > 0 && totalSeconds < 60) 1 else totalSeconds / 60
     val sessCount = filtered.size
     val activeDays = filtered.map {
         val c = Calendar.getInstance().apply { timeInMillis = it.startedAtMillis }
@@ -348,7 +393,7 @@ private fun NumbersAnalyticsPanel(
         weekSessions.forEach { s ->
             val cal = Calendar.getInstance().apply { timeInMillis = s.startedAtMillis }
             val dayIdx = (cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
-            val mins = (s.durationSeconds / 60f).coerceAtLeast(1f)
+            val mins = (s.durationSeconds / 60f).coerceAtLeast(0.1f)
             val prev = buckets[dayIdx][s.tag]
             buckets[dayIdx][s.tag] = ((prev?.first ?: 0f) + mins) to s.tagColorHex
         }
@@ -373,23 +418,25 @@ private fun NumbersAnalyticsPanel(
             Column(modifier = Modifier.padding(22.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("TOTAL ${timeframe.label.uppercase()}", style = LatentText.MonoLabel, color = LatentColors.Text3)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = Formatters.formatHoursMinutes(totalMin),
                             fontFamily = GambarinoSerif,
-                            fontSize = 44.sp,
+                            fontSize = 36.sp,
                             color = LatentColors.Paper,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("SESSIONS", style = LatentText.MonoLabel, color = LatentColors.Text3)
                         Spacer(Modifier.height(4.dp))
-                        Text("$sessCount", fontFamily = GambarinoSerif, fontSize = 28.sp, color = LatentColors.Paper)
+                        Text("$sessCount", fontFamily = GambarinoSerif, fontSize = 26.sp, color = LatentColors.Paper)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("DAILY AVG", style = LatentText.MonoLabel, color = LatentColors.Text3)
@@ -397,7 +444,7 @@ private fun NumbersAnalyticsPanel(
                         Text(
                             text = Formatters.formatHoursMinutes(avgMin),
                             fontFamily = GambarinoSerif,
-                            fontSize = 28.sp,
+                            fontSize = 26.sp,
                             color = LatentColors.Accent,
                         )
                     }
@@ -515,12 +562,12 @@ private fun NumbersAnalyticsPanel(
                         Text("CONSISTENCY HEATMAP", style = LatentText.MonoLabel, color = LatentColors.Text3)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "9 weeks of effort",
+                            text = "Monthly effort",
                             fontFamily = GambarinoSerif,
                             fontSize = 22.sp,
                             color = LatentColors.Paper,
                             maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.width(10.dp))
@@ -541,7 +588,7 @@ private fun NumbersAnalyticsPanel(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = "$streakWeeks week streak",
+                                text = "$streakWeeks day streak",
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                                 color = LatentColors.Paper,
@@ -554,12 +601,81 @@ private fun NumbersAnalyticsPanel(
 
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Streak rule: 25 minutes a day, 3 days a week",
+                    text = "Streak rule: Focus every day to keep your streak alive",
                     fontSize = 12.sp,
                     color = LatentColors.Text3,
                 )
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
+
+                val todayDate = LocalDate.now()
+                val currentMonth = YearMonth.from(todayDate)
+                var displayedMonth by remember { mutableStateOf(currentMonth) }
+                var selectedDate by remember { mutableStateOf<LocalDate?>(todayDate) }
+                val daySummaryByDate = remember(mySessions) {
+                    val zone = ZoneId.systemDefault()
+                    val secs = HashMap<LocalDate, Int>()
+                    val counts = HashMap<LocalDate, Int>()
+                    mySessions.forEach { s ->
+                        val d = Instant.ofEpochMilli(s.startedAtMillis).atZone(zone).toLocalDate()
+                        secs[d] = (secs[d] ?: 0) + s.durationSeconds
+                        counts[d] = (counts[d] ?: 0) + 1
+                    }
+                    secs.mapValues { (d, sec) -> sec to (counts[d] ?: 0) }
+                }
+
+                val monthLabel = remember(displayedMonth) {
+                    val locale = Locale.getDefault()
+                    "${displayedMonth.month.getDisplayName(TextStyle.FULL, locale)} ${displayedMonth.year}"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Control)
+                            .clickable { displayedMonth = displayedMonth.minusMonths(1) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = "Previous month",
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Text(
+                        text = monthLabel,
+                        fontFamily = InstrumentSans,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = LatentColors.Paper,
+                    )
+
+                    val canGoNext = displayedMonth.isBefore(currentMonth)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Control.copy(alpha = if (canGoNext) 1f else 0.4f))
+                            .clickable(enabled = canGoNext) { displayedMonth = displayedMonth.plusMonths(1) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Next month",
+                            tint = if (canGoNext) LatentColors.Paper else LatentColors.Text3,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -577,34 +693,97 @@ private fun NumbersAnalyticsPanel(
                 }
                 Spacer(Modifier.height(8.dp))
 
-                val weeks = heatmapHours.chunked(7)
+                val firstDayOffset = displayedMonth.atDay(1).dayOfWeek.value % 7 // 0=Sun..6=Sat
+                val daysInMonth = displayedMonth.lengthOfMonth()
+                val totalCells = firstDayOffset + daysInMonth
+                val rowCount = (totalCells + 6) / 7
+
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    weeks.forEach { weekRow ->
+                    for (rowIdx in 0 until rowCount) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            weekRow.forEach { hrs ->
-                                val cellColor = when {
-                                    hrs <= 0f -> LatentColors.Heat0
-                                    hrs < 1.0f -> LatentColors.Heat1
-                                    hrs < 2.0f -> LatentColors.Heat2
-                                    hrs < 3.0f -> LatentColors.Heat3
-                                    else -> LatentColors.Heat4
+                            for (colIdx in 0 until 7) {
+                                val cellIndex = rowIdx * 7 + colIdx
+                                val dayNum = cellIndex - firstDayOffset + 1
+                                if (dayNum !in 1..daysInMonth) {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f),
+                                    )
+                                } else {
+                                    val cellDate = displayedMonth.atDay(dayNum)
+                                    val daySecs = daySummaryByDate[cellDate]?.first ?: 0
+                                    val hrs = daySecs / 3600f
+                                    val isToday = cellDate == todayDate
+                                    val isSelected = cellDate == selectedDate
+                                    val isFuture = cellDate.isAfter(todayDate)
+                                    val cellColor = when {
+                                        daySecs <= 0 -> LatentColors.Heat0
+                                        hrs < (25f / 60f) -> LatentColors.Heat1
+                                        hrs < 1.0f -> LatentColors.Heat2
+                                        hrs < 2.0f -> LatentColors.Heat3
+                                        else -> LatentColors.Heat4
+                                    }
+                                    val dayTextColor = when {
+                                        hrs >= (25f / 60f) -> LatentColors.Bg
+                                        isFuture -> LatentColors.Text3.copy(alpha = 0.4f)
+                                        isToday || isSelected -> LatentColors.Accent
+                                        else -> LatentColors.Text2
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(cellColor)
+                                            .then(
+                                                when {
+                                                    isSelected -> Modifier.border(1.5.dp, LatentColors.Paper, RoundedCornerShape(6.dp))
+                                                    isToday -> Modifier.border(1.5.dp, LatentColors.Accent, RoundedCornerShape(6.dp))
+                                                    else -> Modifier
+                                                }
+                                            )
+                                            .clickable(enabled = !isFuture) { selectedDate = cellDate },
+                                    ) {
+                                        Text(
+                                            text = dayNum.toString(),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isToday || isSelected || daySecs > 0) FontWeight.Bold else FontWeight.Medium,
+                                            color = dayTextColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(cellColor),
-                                )
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                selectedDate?.let { picked ->
+                    Spacer(Modifier.height(10.dp))
+                    val (secs, count) = daySummaryByDate[picked] ?: (0 to 0)
+                    val dateStr = "${picked.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())} ${picked.dayOfMonth}"
+                    val summaryText = if (count == 0) {
+                        "$dateStr · No focus logged"
+                    } else {
+                        val mins = if (secs < 60) 1 else secs / 60
+                        val sessWord = if (count == 1) "session" else "sessions"
+                        "$dateStr · ${Formatters.formatHoursMinutes(mins)} across $count $sessWord"
+                    }
+                    Text(
+                        text = summaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = LatentColors.Accent,
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -618,7 +797,7 @@ private fun NumbersAnalyticsPanel(
                                 .background(c),
                         )
                     }
-                    Text("More", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                    Text("More (2h+)", style = LatentText.MonoLabel, color = LatentColors.Text3)
                 }
             }
         }
@@ -629,6 +808,7 @@ private fun NumbersAnalyticsPanel(
 private fun HistoryGrid(
     sessions: List<FocusSession>,
     onClickSession: (FocusSession) -> Unit,
+    onDeleteSession: (FocusSession) -> Unit,
 ) {
     if (sessions.isEmpty()) {
         Surface(
@@ -671,6 +851,23 @@ private fun HistoryGrid(
                             isPlaying = false,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xCC2B1616))
+                                .clickable { onDeleteSession(session) },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete video",
+                                tint = Color(0xFFFF6B6B),
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                         if (session.visibility == SessionVisibility.PRIVATE) {
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
