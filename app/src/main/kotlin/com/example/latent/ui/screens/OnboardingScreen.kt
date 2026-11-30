@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.latent.security.LatentSecurity
 import com.example.latent.ui.LatentViewModel
 import com.example.latent.ui.components.LatentWordmark
 import com.example.latent.ui.theme.GambarinoSerif
@@ -79,6 +81,10 @@ fun OnboardingScreen(
     viewModel: LatentViewModel,
 ) {
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val isHandleAccount = remember(currentUser?.email) {
+        LatentSecurity.isHandleAuthEmail(currentUser?.email)
+    }
     val scope = rememberCoroutineScope()
 
     var fullName by remember(persisted.uid) { mutableStateOf(persisted.fullName.ifBlank { persisted.displayName }) }
@@ -204,83 +210,116 @@ fun OnboardingScreen(
                     }
                 }
 
-                // Unique handle + Random Generator button
+                // Unique handle + Random Generator button (locked if already reserved during Handle+Password signup)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = handleDraft,
-                            onValueChange = {
-                                handleDraft = viewModel.repository.normalizeHandle(it)
-                                errorMessage = null
-                            },
-                            label = { Text("Unique handle (@)") },
-                            prefix = { Text("@", color = LatentColors.Accent) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = LatentColors.Accent,
-                                unfocusedBorderColor = LatentColors.BorderStrong,
-                                focusedTextColor = LatentColors.Paper,
-                                unfocusedTextColor = LatentColors.Paper,
-                                focusedLabelColor = LatentColors.Accent,
-                                unfocusedLabelColor = LatentColors.Text3,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        Box(
-                            contentAlignment = Alignment.Center,
+                    if (isHandleAccount) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LatentColors.Control,
                             modifier = Modifier
-                                .padding(top = 6.dp)
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(LatentColors.Control)
-                                .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(14.dp))
-                                .clickable(enabled = !isGeneratingHandle) {
-                                    isGeneratingHandle = true
-                                    errorMessage = null
-                                    scope.launch {
-                                        handleDraft = viewModel.repository.generateUniqueHandle()
-                                        isGeneratingHandle = false
-                                    }
-                                },
+                                .fillMaxWidth()
+                                .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(14.dp)),
                         ) {
-                            if (isGeneratingHandle) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = LatentColors.Accent,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text("RESERVED LOGIN HANDLE", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                                    Text(
+                                        text = "@$handleDraft",
+                                        fontFamily = InstrumentSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        color = LatentColors.Accent,
+                                    )
+                                }
                                 Icon(
-                                    imageVector = Icons.Rounded.Casino,
-                                    contentDescription = "Generate random handle",
-                                    tint = LatentColors.Accent,
-                                    modifier = Modifier.size(24.dp),
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Locked",
+                                    tint = LatentColors.Success,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
-                    }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = handleDraft,
+                                onValueChange = {
+                                    handleDraft = viewModel.repository.normalizeHandle(it)
+                                    errorMessage = null
+                                },
+                                label = { Text("Unique handle (@)") },
+                                prefix = { Text("@", color = LatentColors.Accent) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = LatentColors.Accent,
+                                    unfocusedBorderColor = LatentColors.BorderStrong,
+                                    focusedTextColor = LatentColors.Paper,
+                                    unfocusedTextColor = LatentColors.Paper,
+                                    focusedLabelColor = LatentColors.Accent,
+                                    unfocusedLabelColor = LatentColors.Text3,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
 
-                    val availabilityText = when {
-                        handleDraft.length < 3 -> "At least 3 characters (letters, numbers, . or _)"
-                        isHandleAvailable == true -> "@$handleDraft is available"
-                        isHandleAvailable == false -> "@$handleDraft is already taken"
-                        else -> "Checking availability..."
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(LatentColors.Control)
+                                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !isGeneratingHandle) {
+                                        isGeneratingHandle = true
+                                        errorMessage = null
+                                        scope.launch {
+                                            handleDraft = viewModel.repository.generateUniqueHandle()
+                                            isGeneratingHandle = false
+                                        }
+                                    },
+                            ) {
+                                if (isGeneratingHandle) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = LatentColors.Accent,
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Casino,
+                                        contentDescription = "Generate random handle",
+                                        tint = LatentColors.Accent,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        val availabilityText = when {
+                            handleDraft.length < 3 -> "At least 3 characters (letters, numbers, . or _)"
+                            isHandleAvailable == true -> "@$handleDraft is available"
+                            isHandleAvailable == false -> "@$handleDraft is already taken"
+                            else -> "Checking availability..."
+                        }
+                        val availabilityColor = when {
+                            isHandleAvailable == true -> LatentColors.Success
+                            isHandleAvailable == false -> LatentColors.Recording
+                            else -> LatentColors.Text3
+                        }
+                        Text(
+                            text = availabilityText,
+                            fontSize = 12.sp,
+                            color = availabilityColor,
+                        )
                     }
-                    val availabilityColor = when {
-                        isHandleAvailable == true -> LatentColors.Success
-                        isHandleAvailable == false -> LatentColors.Recording
-                        else -> LatentColors.Text3
-                    }
-                    Text(
-                        text = availabilityText,
-                        fontSize = 12.sp,
-                        color = availabilityColor,
-                    )
                 }
             }
         }

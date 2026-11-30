@@ -7,12 +7,16 @@ import com.example.latent.model.PomodoroPhase
 import com.example.latent.model.SessionVisibility
 import com.example.latent.model.TagHourSlice
 import com.example.latent.model.TimerMode
+import com.example.latent.security.AuthLockoutTracker
+import com.example.latent.security.LatentSecurity
 import com.example.latent.ui.RecorderUiState
 import com.example.latent.ui.RecordingPhase
 import com.example.latent.util.Formatters
 import com.example.latent.util.ReferralLinks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,5 +122,41 @@ class LatentUnitTest {
         assertTrue(session.sharesWithFriends())
         assertTrue(session.sharesWithGroups())
         assertEquals(listOf("grp-1", "grp-2"), session.effectiveGroupIds())
+    }
+
+    @Test
+    fun latentSecurity_pbkdf2DerivesDomainSeparatedAndWipesInput() {
+        val pw1 = "StrongPass#2026".toCharArray()
+        val pw2 = "StrongPass#2026".toCharArray()
+        val pwOtherHandle = "StrongPass#2026".toCharArray()
+
+        val key1 = LatentSecurity.deriveHardenedAuthKey("anubav", pw1)
+        val key2 = LatentSecurity.deriveHardenedAuthKey("@Anubav", pw2)
+        val keyOther = LatentSecurity.deriveHardenedAuthKey("other_user", pwOtherHandle)
+
+        assertEquals(key1, key2)
+        assertNotEquals(key1, keyOther)
+        assertTrue(pw1.all { it == '\u0000' })
+        assertNull(LatentSecurity.validateStrongPassword("StrongPass#2026"))
+        assertTrue(LatentSecurity.validateStrongPassword("weak") != null)
+        assertTrue(LatentSecurity.isHandleAuthEmail("anubav@auth.latent.app"))
+    }
+
+    @Test
+    fun authLockoutTracker_enforcesCooldownAfterFiveFailures() {
+        var nowMs = 1_000_000L
+        val tracker = AuthLockoutTracker(context = null, nowProvider = { nowMs })
+        repeat(4) {
+            assertEquals(0, tracker.recordFailure("anubav"))
+        }
+        assertEquals(0, tracker.remainingLockoutSeconds("anubav"))
+        val cooldown = tracker.recordFailure("anubav")
+        assertEquals(30, cooldown)
+        assertTrue(tracker.remainingLockoutSeconds("anubav") > 0)
+
+        nowMs += 31_000L
+        assertEquals(0, tracker.remainingLockoutSeconds("anubav"))
+        tracker.recordSuccess("anubav")
+        assertEquals(0, tracker.recordFailure("anubav"))
     }
 }

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.latent.security.LatentSecurity
 import com.example.latent.ui.LatentViewModel
 import com.example.latent.ui.components.ReferralShareRow
 import com.example.latent.ui.components.UserAvatarBadge
@@ -153,8 +154,11 @@ fun SettingsAndBlockerScreen(
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
+                            val shownEmail = currentUser?.email?.takeUnless { LatentSecurity.isHandleAuthEmail(it) }
+                                ?: persisted.email.takeUnless { LatentSecurity.isHandleAuthEmail(it) }
+                                ?: "Encrypted handle login"
                             Text(
-                                text = currentUser?.email ?: persisted.email,
+                                text = shownEmail.ifBlank { "Encrypted handle login" },
                                 fontSize = 12.sp,
                                 color = LatentColors.Text2,
                             )
@@ -184,7 +188,7 @@ fun SettingsAndBlockerScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Sign out & switch Google account",
+                            text = "Sign out & switch account",
                             color = LatentColors.Recording,
                             fontWeight = FontWeight.SemiBold,
                         )

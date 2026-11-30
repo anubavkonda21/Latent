@@ -8,10 +8,15 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.latent.R
+import com.example.latent.security.LatentSecurity
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -27,8 +32,13 @@ class GoogleAuthManager {
     private val _currentUser = MutableStateFlow(auth.currentUser)
     val currentUser: StateFlow<FirebaseUser?> = _currentUser.asStateFlow()
 
+    @Volatile
+    private var suppressAuthEmit = false
+
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        _currentUser.value = firebaseAuth.currentUser
+        if (!suppressAuthEmit) {
+            _currentUser.value = firebaseAuth.currentUser
+        }
     }
 
     init {
@@ -76,6 +86,61 @@ class GoogleAuthManager {
                 user
             } else {
                 error("Unsupported credential type returned by Google Sign-In.")
+            }
+        }
+    }
+
+    suspend fun signInWithHandlePassword(
+        cleanHandle: String,
+        derivedSecret: String,
+    ): Result<FirebaseUser> {
+        return runCatching {
+            val email = LatentSecurity.toSyntheticAuthEmail(cleanHandle)
+            val result = try {
+                auth.signInWithEmailAndPassword(email, derivedSecret).await()
+            } catch (_: FirebaseAuthInvalidUserException) {
+                throw IllegalStateException("No handle account found for @$cleanHandle. Check your handle or tap Create Account.")
+            } catch (_: FirebaseAuthInvalidCredentialsException) {
+                throw IllegalStateException("Incorrect password or handle @$cleanHandle.")
+            } catch (_: FirebaseTooManyRequestsException) {
+                throw IllegalStateException("Too many attempts. Please wait a moment and try again.")
+            }
+            val user = result.user ?: error("Sign-in returned no user.")
+            _currentUser.value = user
+            user
+        }
+    }
+
+    /**
+     * Creates a new Firebase Auth account at `${handle}@auth.latent.app` and runs [claimHandle]
+     * atomically before surfacing the user session so collisions with existing Google handles roll back cleanly.
+     */
+    suspend fun createHandlePasswordAccount(
+        cleanHandle: String,
+        derivedSecret: String,
+        claimHandle: suspend () -> Result<String>,
+    ): Result<FirebaseUser> {
+        return runCatching {
+            val email = LatentSecurity.toSyntheticAuthEmail(cleanHandle)
+            suppressAuthEmit = true
+            try {
+                val result = try {
+                    auth.createUserWithEmailAndPassword(email, derivedSecret).await()
+                } catch (_: FirebaseAuthUserCollisionException) {
+                    throw IllegalStateException("@$cleanHandle is already taken. Sign in or pick another handle.")
+                }
+                val user = result.user ?: error("Account creation returned no user.")
+                val claimRes = claimHandle()
+                if (claimRes.isFailure) {
+                    runCatching { user.delete().await() }
+                    auth.signOut()
+                    throw claimRes.exceptionOrNull()
+                        ?: IllegalStateException("@$cleanHandle is already taken. Pick another handle.")
+                }
+                _currentUser.value = user
+                user
+            } finally {
+                suppressAuthEmit = false
             }
         }
     }

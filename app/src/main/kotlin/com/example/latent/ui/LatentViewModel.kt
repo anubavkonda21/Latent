@@ -16,6 +16,8 @@ import com.example.latent.model.StickerStyle
 import com.example.latent.model.TimerMode
 import com.example.latent.model.TimerOverlayStyle
 import com.example.latent.model.SessionVisibility
+import com.example.latent.security.AuthLockoutTracker
+import com.example.latent.security.LatentSecurity
 import com.example.latent.util.Formatters
 import com.example.latent.util.TimerAlertManager
 import kotlinx.coroutines.Job
@@ -93,6 +95,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     private var captureBuffer: TimelapseCaptureBuffer? = null
     private var tickerJob: Job? = null
     private var idleDimSeconds = 0
+    private val handleAuthLockout = AuthLockoutTracker(application.applicationContext)
 
     init {
         viewModelScope.launch {
@@ -123,6 +126,104 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             _isSigningIn.value = false
             res.onFailure { err ->
                 _authError.value = err.message ?: "Google sign-in failed."
+            }
+        }
+    }
+
+    fun signInWithHandle(rawHandle: String, passwordChars: CharArray) {
+        if (_isSigningIn.value) {
+            passwordChars.fill('\u0000')
+            return
+        }
+        val clean = LatentSecurity.normalizeHandle(rawHandle)
+        if (clean.length < 3) {
+            passwordChars.fill('\u0000')
+            _authError.value = "Handle must be at least 3 characters."
+            return
+        }
+        val lockoutSec = handleAuthLockout.remainingLockoutSeconds(clean)
+        if (lockoutSec > 0) {
+            passwordChars.fill('\u0000')
+            _authError.value = "Too many failed attempts for @$clean. Try again in ${lockoutSec}s or tap ← Back."
+            return
+        }
+        if (passwordChars.isEmpty()) {
+            _authError.value = "Please enter your password."
+            return
+        }
+
+        _authError.value = null
+        _isSigningIn.value = true
+        viewModelScope.launch {
+            val derivedSecret = runCatching {
+                LatentSecurity.deriveHardenedAuthKey(clean, passwordChars)
+            }.getOrElse {
+                _isSigningIn.value = false
+                _authError.value = it.message ?: "Encryption error."
+                return@launch
+            }
+            val res = authManager.signInWithHandlePassword(clean, derivedSecret)
+            _isSigningIn.value = false
+            res.onSuccess {
+                handleAuthLockout.recordSuccess(clean)
+            }.onFailure { err ->
+                val cooldown = handleAuthLockout.recordFailure(clean)
+                val base = err.message ?: "Invalid handle or password."
+                _authError.value = if (cooldown > 0) "$base (Locked for ${cooldown}s)" else base
+            }
+        }
+    }
+
+    fun createAccountWithHandle(
+        rawHandle: String,
+        passwordChars: CharArray,
+        confirmPasswordChars: CharArray,
+    ) {
+        if (_isSigningIn.value) {
+            passwordChars.fill('\u0000')
+            confirmPasswordChars.fill('\u0000')
+            return
+        }
+        val clean = LatentSecurity.normalizeHandle(rawHandle)
+        if (clean.length < 3) {
+            passwordChars.fill('\u0000')
+            confirmPasswordChars.fill('\u0000')
+            _authError.value = "Handle must be at least 3 characters."
+            return
+        }
+        val rawStr = String(passwordChars)
+        val confirmStr = String(confirmPasswordChars)
+        confirmPasswordChars.fill('\u0000')
+        val strengthError = LatentSecurity.validateStrongPassword(rawStr)
+        if (strengthError != null) {
+            passwordChars.fill('\u0000')
+            _authError.value = strengthError
+            return
+        }
+        if (rawStr != confirmStr) {
+            passwordChars.fill('\u0000')
+            _authError.value = "Passwords do not match."
+            return
+        }
+
+        _authError.value = null
+        _isSigningIn.value = true
+        viewModelScope.launch {
+            val derivedSecret = runCatching {
+                LatentSecurity.deriveHardenedAuthKey(clean, passwordChars)
+            }.getOrElse {
+                _isSigningIn.value = false
+                _authError.value = it.message ?: "Encryption error."
+                return@launch
+            }
+            val res = authManager.createHandlePasswordAccount(clean, derivedSecret) {
+                repository.claimUniqueHandle(clean)
+            }
+            _isSigningIn.value = false
+            res.onSuccess {
+                handleAuthLockout.recordSuccess(clean)
+            }.onFailure { err ->
+                _authError.value = err.message ?: "Could not create account for @$clean."
             }
         }
     }

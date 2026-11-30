@@ -87,7 +87,12 @@ fun MainNavigation(
         LoginScreen(
             isSigningIn = isSigningIn,
             errorMessage = authError,
-            onSignInClick = { activityCtx -> viewModel.signInWithGoogle(activityCtx) },
+            onClearError = { viewModel.clearAuthError() },
+            onGoogleSignInClick = { activityCtx -> viewModel.signInWithGoogle(activityCtx) },
+            onHandleSignIn = { handle, password -> viewModel.signInWithHandle(handle, password) },
+            onHandleSignUp = { handle, password, confirm ->
+                viewModel.createAccountWithHandle(handle, password, confirm)
+            },
         )
         return
     }

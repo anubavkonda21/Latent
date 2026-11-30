@@ -1,6 +1,7 @@
 {
   "auth": {
     "providers": {
+      "emailPassword": true,
       "googleSignIn": {
         "oAuthBrandDisplayName": "Latent AntiG",
         "supportEmail": "anubav.konda21@gmail.com"

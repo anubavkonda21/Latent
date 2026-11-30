@@ -18,6 +18,7 @@ import com.example.latent.model.TimerOverlayStyle
 import com.example.latent.model.UserSearchHit
 import com.example.latent.model.defaultBlockedApps
 import com.example.latent.model.defaultTags
+import com.example.latent.security.LatentSecurity
 import com.example.latent.util.Formatters
 import com.example.latent.util.ReferralLinks
 import com.example.latent.widget.LatentWidgetUpdater
@@ -114,7 +115,8 @@ class LatentRepository(private val context: Context) {
         val uid = user.uid
         val defaultHandle = deriveHandle(user)
         val displayName = user.displayName.orEmpty()
-        val email = user.email.orEmpty()
+        val rawEmail = user.email.orEmpty()
+        val email = if (LatentSecurity.isHandleAuthEmail(rawEmail)) "" else rawEmail
         val photoUrl = user.photoUrl?.toString().orEmpty()
 
         // 1. Load user's isolated local cache (or start with a clean blank canvas)
@@ -2140,23 +2142,44 @@ class LatentRepository(private val context: Context) {
         LatentWidgetUpdater.refreshAll(context)
     }
 
-    private fun userStateFile(uid: String): File {
+    private fun encryptedUserStateFile(uid: String): File {
         val dir = File(context.filesDir, "users/$uid").apply { mkdirs() }
+        return File(dir, "latent_state_v1.enc")
+    }
+
+    private fun legacyPlaintextUserStateFile(uid: String): File {
+        val dir = File(context.filesDir, "users/$uid")
         return File(dir, "latent_state_v1.json")
     }
 
     private fun persistLocalState(uid: String, state: LatentPersistedState) {
         try {
-            userStateFile(uid).writeText(json.encodeToString(state))
+            val encoded = json.encodeToString(state)
+            LatentSecurity.writeEncryptedText(encryptedUserStateFile(uid), encoded)
+            val legacy = legacyPlaintextUserStateFile(uid)
+            if (legacy.exists()) runCatching { legacy.delete() }
         } catch (_: Exception) {
         }
     }
 
     private fun loadLocalUserState(uid: String): LatentPersistedState? {
-        val file = userStateFile(uid)
-        if (!file.exists()) return null
+        val encFile = encryptedUserStateFile(uid)
+        val decrypted = runCatching { LatentSecurity.readEncryptedText(encFile) }.getOrNull()
+        if (!decrypted.isNullOrBlank()) {
+            return try {
+                json.decodeFromString<LatentPersistedState>(decrypted)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        // Seamless one-time migration from legacy plaintext JSON into hardware-backed AES-256-GCM vault
+        val legacyFile = legacyPlaintextUserStateFile(uid)
+        if (!legacyFile.exists()) return null
         return try {
-            json.decodeFromString<LatentPersistedState>(file.readText())
+            val loaded = json.decodeFromString<LatentPersistedState>(legacyFile.readText())
+            persistLocalState(uid, loaded)
+            runCatching { legacyFile.delete() }
+            loaded
         } catch (_: Exception) {
             null
         }
