@@ -10,7 +10,7 @@ service cloud.firestore {
     // Document ID: Firebase Auth UID
     // Fields:
     //   - uid: string (required, immutable, must equal {uid})
-    //   - handle: string (required, 1..40 chars)
+    //   - handle: string (required, immutable once onboardingCompleted == true, 1..40 chars)
     //   - displayName: string | null (optional, <= 80 chars)
     //   - email: string | null (optional, <= 320 chars, valid email or empty)
     //   - photoUrl: string | null (optional, <= 2048 chars, http/https URL or empty)
@@ -31,7 +31,7 @@ service cloud.firestore {
     //   - dateOfBirth: string | null (optional, <= 20 chars)
     //   - acceptedTerms: bool (optional)
     //   - acceptedTermsAtMillis: int (optional, >= 0)
-    //   - onboardingCompleted: bool (optional)
+    //   - onboardingCompleted: bool (optional, immutable once true)
     //   - createdAtMillis: int (optional, immutable if set, >= 0)
     //   - updatedAtMillis: int (optional, >= 0)
     //
@@ -360,7 +360,16 @@ service cloud.firestore {
       allow update: if isOwner(uid) &&
         uidNotModified() &&
         isValidUser(request.resource.data, uid) &&
-        (!('createdAtMillis' in resource.data) || request.resource.data.createdAtMillis == resource.data.createdAtMillis);
+        (!('createdAtMillis' in resource.data) || request.resource.data.createdAtMillis == resource.data.createdAtMillis) &&
+        (
+          !('onboardingCompleted' in resource.data) ||
+          resource.data.onboardingCompleted != true ||
+          (
+            request.resource.data.handle == resource.data.handle &&
+            'onboardingCompleted' in request.resource.data &&
+            request.resource.data.onboardingCompleted == true
+          )
+        );
       allow delete: if isOwner(uid);
 
       // Strictly private per-user focus sessions
@@ -516,9 +525,7 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isAuthenticated() &&
         isValidHandleClaim(request.resource.data, handle);
-      allow update: if false;
-      allow delete: if isAuthenticated() &&
-        resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if false;
     }
 
     // Default deny everything else

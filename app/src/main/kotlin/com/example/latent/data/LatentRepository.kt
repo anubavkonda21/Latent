@@ -792,34 +792,24 @@ class LatentRepository(private val context: Context) {
         return "user_${UUID.randomUUID().toString().take(6)}"
     }
 
-    /** Atomically reserve a handle on a first-come, first-served basis in Firestore `handles/{handle}`. */
+    /** Atomically reserve a handle on a first-come, first-served basis during onboarding. */
     suspend fun claimUniqueHandle(rawHandle: String): Result<String> {
         val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        if (_state.value.onboardingCompleted) {
+            return Result.failure(IllegalStateException("Handle is permanent and cannot be changed after setup."))
+        }
         val clean = normalizeHandle(rawHandle)
         if (clean.length < 3) {
             return Result.failure(IllegalArgumentException("Handle must be at least 3 characters (letters, numbers, . or _)."))
         }
 
-        val currentHandle = normalizeHandle(_state.value.userHandle)
         return runCatching {
             db.runTransaction { tx ->
                 val newRef = db.collection("handles").document(clean)
                 val newSnap = tx.get(newRef)
-                if (newSnap.exists()) {
-                    val owner = newSnap.getString("ownerUid")
-                    if (owner != uid) {
-                        throw IllegalStateException("@$clean is already taken. Try another or generate one.")
-                    }
+                if (newSnap.exists() && newSnap.getString("ownerUid") != uid) {
+                    throw IllegalStateException("@$clean is already taken. Try another or generate one.")
                 }
-
-                if (currentHandle.isNotBlank() && currentHandle != clean && currentHandle.length >= 3) {
-                    val oldRef = db.collection("handles").document(currentHandle)
-                    val oldSnap = tx.get(oldRef)
-                    if (oldSnap.exists() && oldSnap.getString("ownerUid") == uid) {
-                        tx.delete(oldRef)
-                    }
-                }
-
                 if (!newSnap.exists()) {
                     tx.set(
                         newRef,
@@ -830,22 +820,7 @@ class LatentRepository(private val context: Context) {
                         ),
                     )
                 }
-
-                val userRef = db.collection("users").document(uid)
-                tx.set(
-                    userRef,
-                    mapOf(
-                        "handle" to clean,
-                        "updatedAtMillis" to System.currentTimeMillis(),
-                    ),
-                    SetOptions.merge(),
-                )
             }.await()
-
-            updateAndPersist { it.copy(userHandle = clean) }
-            if (_state.value.groupIds.isNotEmpty()) {
-                syncMyGroupMemberStats(uid)
-            }
             clean
         }
     }
@@ -908,7 +883,6 @@ class LatentRepository(private val context: Context) {
     }
 
     fun updateSettings(
-        userHandle: String? = null,
         goalMinutes: Int? = null,
         pomodoroFocusMinutes: Int? = null,
         pomodoroBreakMinutes: Int? = null,
@@ -917,10 +891,7 @@ class LatentRepository(private val context: Context) {
         appBlockerEnabled: Boolean? = null,
     ) {
         updateAndPersist { st ->
-            val newHandle = userHandle?.trim()?.lowercase()?.replace("@", "")
-                ?.take(40)?.ifEmpty { st.userHandle } ?: st.userHandle
             st.copy(
-                userHandle = newHandle,
                 goalMinutes = goalMinutes ?: st.goalMinutes,
                 pomodoroFocusMinutes = pomodoroFocusMinutes ?: st.pomodoroFocusMinutes,
                 pomodoroBreakMinutes = pomodoroBreakMinutes ?: st.pomodoroBreakMinutes,

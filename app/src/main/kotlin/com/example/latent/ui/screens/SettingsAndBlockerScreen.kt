@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,16 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -40,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +49,6 @@ import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
-import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsAndBlockerScreen(
@@ -66,12 +58,7 @@ fun SettingsAndBlockerScreen(
     val context = LocalContext.current
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
 
-    var handleDraft by remember(persisted.userHandle) { mutableStateOf(persisted.userHandle) }
-    var isGeneratingHandle by remember { mutableStateOf(false) }
-    var isSavingHandle by remember { mutableStateOf(false) }
-    var handleFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showTermsDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -124,7 +111,7 @@ fun SettingsAndBlockerScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("GOOGLE ACCOUNT", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                    Text("YOUR ACCOUNT", style = LatentText.MonoLabel, color = LatentColors.Text3)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         UserAvatarBadge(
                             handle = persisted.userHandle,
@@ -141,9 +128,26 @@ fun SettingsAndBlockerScreen(
                                 fontSize = 16.sp,
                                 color = LatentColors.Paper,
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "@${persisted.userHandle}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = LatentColors.Accent,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Permanent handle",
+                                    tint = LatentColors.Text3,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
                             Text(
                                 text = currentUser?.email ?: persisted.email,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 color = LatentColors.Text2,
                             )
                             if (persisted.dateOfBirth.isNotBlank()) {
@@ -181,7 +185,7 @@ fun SettingsAndBlockerScreen(
             }
         }
 
-        // Profile & Focus Settings Card
+        // Focus Rules Card
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -194,105 +198,7 @@ fun SettingsAndBlockerScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text("YOUR UNIQUE HANDLE", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = handleDraft,
-                            onValueChange = {
-                                handleDraft = viewModel.repository.normalizeHandle(it)
-                                handleFeedback = null
-                            },
-                            label = { Text("Handle (@)") },
-                            prefix = { Text("@", color = LatentColors.Accent) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = LatentColors.Accent,
-                                unfocusedBorderColor = LatentColors.BorderStrong,
-                                focusedTextColor = LatentColors.Paper,
-                                unfocusedTextColor = LatentColors.Paper,
-                                focusedLabelColor = LatentColors.Accent,
-                                unfocusedLabelColor = LatentColors.Text3,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .padding(top = 6.dp)
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(LatentColors.Control)
-                                .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(14.dp))
-                                .clickable(enabled = !isGeneratingHandle) {
-                                    isGeneratingHandle = true
-                                    handleFeedback = null
-                                    scope.launch {
-                                        handleDraft = viewModel.repository.generateUniqueHandle()
-                                        isGeneratingHandle = false
-                                    }
-                                },
-                        ) {
-                            if (isGeneratingHandle) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = LatentColors.Accent,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Casino,
-                                    contentDescription = "Generate random handle",
-                                    tint = LatentColors.Accent,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    handleFeedback?.let { (msg, isOk) ->
-                        Text(
-                            text = msg,
-                            fontSize = 12.sp,
-                            color = if (isOk) LatentColors.Success else LatentColors.Recording,
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            isSavingHandle = true
-                            handleFeedback = null
-                            scope.launch {
-                                val res = viewModel.repository.claimUniqueHandle(handleDraft)
-                                isSavingHandle = false
-                                res.onSuccess { claimed ->
-                                    handleDraft = claimed
-                                    handleFeedback = "@$claimed is now yours!" to true
-                                }.onFailure { err ->
-                                    handleFeedback = (err.message ?: "Could not update handle") to false
-                                }
-                            }
-                        },
-                        enabled = !isSavingHandle && handleDraft.length >= 3,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = LatentColors.Control,
-                            contentColor = LatentColors.Paper,
-                        ),
-                        shape = CircleShape,
-                    ) {
-                        if (isSavingHandle) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = LatentColors.Accent,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text("Save unique handle", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
+                    Text("FOCUS RULES", style = LatentText.MonoLabel, color = LatentColors.Text3)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
