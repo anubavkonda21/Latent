@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
@@ -120,13 +121,15 @@ fun EditShareStudioScreen(
     var playbackProgress by remember { mutableFloatStateOf(0f) }
     var isExporting by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val isLocked = session.isEditLocked
 
     var stripThumbnails by remember(session.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     LaunchedEffect(session.id) {
         stripThumbnails = TimelapseRenderer.loadSessionBitmaps(session, targetCount = 8, width = 90, height = 160)
     }
 
-    fun persistEdits() {
+    fun persistEdits(lockAfterSave: Boolean = false) {
+        if (isLocked) return
         viewModel.saveStudioEdits(
             sessionId = session.id,
             stickerStyle = stickerStyle,
@@ -136,6 +139,7 @@ fun EditShareStudioScreen(
             playbackSpeed = speed,
             visibility = visibility,
             caption = caption,
+            lockAfterSave = lockAfterSave,
         )
     }
 
@@ -160,7 +164,7 @@ fun EditShareStudioScreen(
             ) {
                 IconButton(
                     onClick = {
-                        persistEdits()
+                        persistEdits(lockAfterSave = true)
                         onClose()
                     },
                     modifier = Modifier
@@ -172,8 +176,16 @@ fun EditShareStudioScreen(
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("EDIT & SHARE", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Text("Post it anywhere", style = LatentText.DisplaySerif.copy(fontSize = 22.sp), color = LatentColors.Paper)
+                    Text(
+                        text = if (isLocked) "LOCKED" else "EDIT & SHARE",
+                        style = LatentText.MonoLabel,
+                        color = if (isLocked) LatentColors.Accent else LatentColors.Text3,
+                    )
+                    Text(
+                        text = if (isLocked) "View or export" else "Post it anywhere",
+                        style = LatentText.DisplaySerif.copy(fontSize = 22.sp),
+                        color = LatentColors.Paper,
+                    )
                 }
 
                 Row(
@@ -203,7 +215,7 @@ fun EditShareStudioScreen(
                             .clip(CircleShape)
                             .background(LatentColors.Accent)
                             .clickable {
-                                persistEdits()
+                                persistEdits(lockAfterSave = true)
                                 onClose()
                             },
                     ) {
@@ -269,7 +281,43 @@ fun EditShareStudioScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // 4-Tab Edit Tray matching website shared.js
+            if (isLocked) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = LatentColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, LatentColors.Border, RoundedCornerShape(18.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = LatentColors.Accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Editing locked",
+                                fontFamily = InstrumentSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = LatentColors.Paper,
+                            )
+                            Text(
+                                text = "Videos can’t be edited again after saving or uploading. You can still export MP4 or delete.",
+                                fontSize = 12.sp,
+                                color = LatentColors.Text2,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 4-Tab Edit Tray matching website shared.js
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = LatentColors.Surface,
@@ -525,51 +573,62 @@ fun EditShareStudioScreen(
                     }
                 }
             }
+            }
 
-            Spacer(Modifier.height(12.dp))
+            if (!isLocked) {
+                Spacer(Modifier.height(12.dp))
 
-            // Visibility + Caption
-            OutlinedTextField(
-                value = caption,
-                onValueChange = { caption = it },
-                placeholder = { Text("Add a note about what you worked on...", color = LatentColors.Text3) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LatentColors.Accent,
-                    unfocusedBorderColor = LatentColors.Border,
-                    focusedTextColor = LatentColors.Paper,
-                    unfocusedTextColor = LatentColors.Paper,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+                // Visibility + Caption
+                OutlinedTextField(
+                    value = caption,
+                    onValueChange = { caption = it },
+                    placeholder = { Text("Add a note about what you worked on...", color = LatentColors.Text3) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LatentColors.Accent,
+                        unfocusedBorderColor = LatentColors.Border,
+                        focusedTextColor = LatentColors.Paper,
+                        unfocusedTextColor = LatentColors.Paper,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SessionVisibility.entries.forEach { vis ->
-                    val active = visibility == vis
-                    Surface(
-                        shape = CircleShape,
-                        color = if (active) LatentColors.Paper else LatentColors.Surface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, if (active) LatentColors.Paper else LatentColors.Border, CircleShape)
-                            .clickable { visibility = vis },
-                    ) {
-                        Text(
-                            text = vis.label,
-                            fontFamily = InstrumentSans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = if (active) LatentColors.Bg else LatentColors.Text2,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SessionVisibility.entries.forEach { vis ->
+                        val active = visibility == vis
+                        Surface(
+                            shape = CircleShape,
+                            color = if (active) LatentColors.Paper else LatentColors.Surface,
+                            modifier = Modifier
+                                .weight(1f)
+                                .border(1.dp, if (active) LatentColors.Paper else LatentColors.Border, CircleShape)
+                                .clickable { visibility = vis },
+                        ) {
+                            Text(
+                                text = vis.label,
+                                fontFamily = InstrumentSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = if (active) LatentColors.Bg else LatentColors.Text2,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
                     }
                 }
+            } else if (caption.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = caption,
+                    fontSize = 14.sp,
+                    color = LatentColors.Text2,
+                    textAlign = TextAlign.Center,
+                )
             }
 
             Spacer(Modifier.height(14.dp))

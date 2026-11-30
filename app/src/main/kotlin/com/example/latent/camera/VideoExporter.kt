@@ -171,8 +171,10 @@ object VideoExporter {
                 try {
                     canvas.drawBitmap(frameBitmap, srcRect, dstRect, null)
                     drawScrim(canvas)
-                    drawTimerOverlay(canvas, timerOverlayStyle, session, frac, sans, mono)
-                    drawStickerOverlay(canvas, stickerStyle, session, serif, sans, mono)
+                    val hasTimer = timerOverlayStyle != TimerOverlayStyle.NONE
+                    val hasSticker = stickerStyle != StickerStyle.NONE
+                    drawTimerOverlay(canvas, timerOverlayStyle, session, frac, sans, mono, hasSticker)
+                    drawStickerOverlay(canvas, stickerStyle, session, serif, sans, mono, hasTimer)
                 } finally {
                     inputSurface.unlockCanvasAndPost(canvas)
                 }
@@ -204,11 +206,12 @@ object VideoExporter {
         serif: Typeface,
         sans: Typeface,
         mono: Typeface,
+        hasTimer: Boolean,
     ) {
         if (style == StickerStyle.NONE) return
         val paper = 0xFFF7F3EA.toInt()
         val cx = WIDTH / 2f
-        var y = HEIGHT * 0.50f
+        var y = HEIGHT * if (hasTimer) 0.62f else 0.50f
 
         val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = paper
@@ -267,10 +270,11 @@ object VideoExporter {
         frac: Float,
         sans: Typeface,
         mono: Typeface,
+        hasSticker: Boolean,
     ) {
         if (style == TimerOverlayStyle.NONE) return
         val cx = WIDTH / 2f
-        val cy = HEIGHT * 0.24f
+        val cy = HEIGHT * if (hasSticker) 0.20f else 0.24f
         val elapsed = (session.durationSeconds * frac).toInt()
         val remaining = (session.durationSeconds - elapsed).coerceAtLeast(0)
 

@@ -347,6 +347,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         playbackSpeed: Float,
         visibility: SessionVisibility,
         caption: String,
+        lockAfterSave: Boolean = false,
     ) {
         repository.updateSessionEdits(
             sessionId = sessionId,
@@ -357,6 +358,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             playbackSpeed = playbackSpeed,
             visibility = visibility,
             caption = caption,
+            lockAfterSave = lockAfterSave,
         )
         _studioSession.value = persistedState.value.sessions.find { it.id == sessionId }
     }

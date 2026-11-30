@@ -88,6 +88,7 @@ data class FocusSession(
     val comments: List<SessionComment> = emptyList(),
     val caption: String = "",
     val groupId: String? = null,
+    val isEditLocked: Boolean = false,
     val createdAtMillis: Long = startedAtMillis,
 )
 

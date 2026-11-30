@@ -283,6 +283,7 @@ fun TimelapsePlaybackSurface(
 
         val span = (endIdx - startIdx).coerceAtLeast(1)
         val frac = ((currentIndex - startIdx).toFloat() / span).coerceIn(0f, 1f)
+        val hasBothOverlays = timerOverlayStyle != TimerOverlayStyle.NONE && stickerStyle != StickerStyle.NONE
 
         if (timerOverlayStyle != TimerOverlayStyle.NONE) {
             TimelapseTimerOverlay(
@@ -292,7 +293,7 @@ fun TimelapsePlaybackSurface(
                 scale = scaleFactor,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = (maxHeight * 0.16f)),
+                    .padding(top = maxHeight * if (hasBothOverlays) 0.10f else 0.16f),
             )
         }
 
@@ -303,7 +304,13 @@ fun TimelapsePlaybackSurface(
                 durationLabel = Formatters.formatHoursMinutes((session.durationSeconds / 60).coerceAtLeast(1)),
                 dateLabel = session.dateLabel,
                 scale = scaleFactor,
-                modifier = Modifier.align(Alignment.Center),
+                modifier = if (hasBothOverlays) {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = maxHeight * 0.12f)
+                } else {
+                    Modifier.align(Alignment.Center)
+                },
             )
         }
     }

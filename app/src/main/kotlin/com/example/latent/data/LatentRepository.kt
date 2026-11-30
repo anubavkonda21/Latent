@@ -277,8 +277,10 @@ class LatentRepository(private val context: Context) {
         playbackSpeed: Float,
         visibility: SessionVisibility,
         caption: String,
+        lockAfterSave: Boolean = false,
     ) {
         val previous = _state.value.sessions.find { it.id == sessionId }
+        if (previous?.isEditLocked == true) return
         val existingFeed = _feedSessions.value.find { it.id == sessionId }
         updateAndPersist { st ->
             val fallbackGid = st.activeGroupId.takeIf { it.isNotBlank() } ?: st.groupIds.firstOrNull()
@@ -297,6 +299,7 @@ class LatentRepository(private val context: Context) {
                             visibility = visibility,
                             caption = caption,
                             groupId = nextGroupId,
+                            isEditLocked = lockAfterSave || s.isEditLocked,
                             kudosUids = preservedKudosUids,
                             kudosCount = preservedKudosUids.size,
                             hasUserKudos = existingFeed?.hasUserKudos ?: s.hasUserKudos,
@@ -926,6 +929,7 @@ class LatentRepository(private val context: Context) {
                         playbackSpeed = (doc.getDouble("playbackSpeed") ?: 1.0).toFloat(),
                         caption = doc.getString("caption") ?: "",
                         groupId = existing?.groupId,
+                        isEditLocked = existing?.isEditLocked ?: (vis != SessionVisibility.PRIVATE),
                         createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
                     )
                 }.filter { !pendingDeleteIds.contains(it.id) }
@@ -1094,6 +1098,7 @@ class LatentRepository(private val context: Context) {
                             hasUserKudos = kudosUids.contains(uid),
                             comments = comments,
                             groupId = gid,
+                            isEditLocked = true,
                         )
                     }
                     feedByGroup[gid] = posts.filterNot { pendingDeleteIds.contains(it.id) }

@@ -1,5 +1,6 @@
 package com.example.latent.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -224,6 +227,8 @@ private fun FeedSessionCard(
     onOpenStudio: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val canEdit = isOwned && !session.isEditLocked && session.visibility == SessionVisibility.PRIVATE
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = LatentColors.Surface,
@@ -279,7 +284,7 @@ private fun FeedSessionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(9f / 12.5f)
-                    .clickable(enabled = isOwned) { onOpenStudio() },
+                    .clickable(enabled = canEdit) { onOpenStudio() },
             )
 
             if (session.caption.isNotBlank()) {
@@ -377,16 +382,22 @@ private fun FeedSessionCard(
                     }
                     Spacer(Modifier.width(6.dp))
                     IconButton(
-                        onClick = onOpenStudio,
+                        onClick = {
+                            if (canEdit) {
+                                onOpenStudio()
+                            } else {
+                                Toast.makeText(context, "Locked — uploaded videos cannot be edited", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(LatentColors.Control),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit and share",
-                            tint = LatentColors.Paper,
+                            imageVector = if (canEdit) Icons.Rounded.Edit else Icons.Rounded.Lock,
+                            contentDescription = if (canEdit) "Edit and share" else "Editing locked",
+                            tint = if (canEdit) LatentColors.Paper else LatentColors.Text3,
                             modifier = Modifier.size(16.dp),
                         )
                     }
