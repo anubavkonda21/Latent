@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">Latent</string>
+    <string name="widget_focus_desc">Today\'s focus time, daily goal, streak, and quick Start Focus button</string>
+    <string name="widget_compete_desc">Live weekly study group leaderboard showing top competitors</string>
+    <string name="widget_feed_desc">Latest shared focus session, kudos, and comments from your feed</string>
 </resources>

@@ -15,3 +15,11 @@ app/build/
 .externalNativeBuild
 .cxx
 local.properties
+.env
+.env.*
+.venv/
+venv/
+*.jks
+*.keystore
+*.p12
+*.pem

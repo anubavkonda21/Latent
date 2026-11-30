@@ -35,14 +35,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -99,6 +103,7 @@ fun CompeteScreen(
 
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showJoinGroupSheet by remember { mutableStateOf(false) }
+    var deleteGroupTarget by remember { mutableStateOf<StudyGroup?>(null) }
 
     val activeGroup = remember(persisted.groups, persisted.activeGroupId) {
         persisted.groups.find { it.id == persisted.activeGroupId } ?: persisted.groups.firstOrNull()
@@ -284,17 +289,30 @@ fun CompeteScreen(
                                     containerColor = LatentColors.Accent,
                                     contentColor = LatentColors.OnAccent,
                                 ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                 shape = CircleShape,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Create group", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Create group",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                             OutlinedButton(
                                 onClick = { showJoinGroupSheet = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                 shape = CircleShape,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Join code", color = LatentColors.Paper, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "Join code",
+                                    color = LatentColors.Paper,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -304,6 +322,7 @@ fun CompeteScreen(
             item {
                 StudyGroupCompetitionCard(
                     group = activeGroup,
+                    isOwner = activeGroup.ownerUid.isBlank() || activeGroup.ownerUid == persisted.uid,
                     rankedMembers = rankedMembers,
                     onCopyInvite = {
                         clipboard.setText(AnnotatedString(activeGroup.inviteCode))
@@ -315,6 +334,7 @@ fun CompeteScreen(
                     onNudge = { member ->
                         viewModel.repository.nudgeCompetitor(activeGroup.id, member)
                     },
+                    onDeleteGroup = { deleteGroupTarget = activeGroup },
                 )
             }
         }
@@ -329,6 +349,35 @@ fun CompeteScreen(
                 showCreateGroupSheet = false
             },
             onDismiss = { showCreateGroupSheet = false },
+        )
+    }
+
+    deleteGroupTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteGroupTarget = null },
+            containerColor = LatentColors.Surface,
+            titleContentColor = LatentColors.Paper,
+            textContentColor = LatentColors.Text2,
+            title = { Text("Delete study group?", fontFamily = GambarinoSerif, fontSize = 22.sp) },
+            text = {
+                Text(
+                    "This will permanently delete \"${target.name}\" (${target.inviteCode}) and its race leaderboard. This can't be undone.",
+                    fontSize = 14.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.repository.deleteStudyGroup(target)
+                    deleteGroupTarget = null
+                }) {
+                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteGroupTarget = null }) {
+                    Text("Cancel", color = LatentColors.Paper)
+                }
+            },
         )
     }
 
@@ -461,9 +510,11 @@ private fun LiveNowCard(liveUsers: List<FriendLiveStatus>) {
 @Composable
 private fun StudyGroupCompetitionCard(
     group: StudyGroup,
+    isOwner: Boolean,
     rankedMembers: List<CompetitorMember>,
     onCopyInvite: () -> Unit,
     onNudge: (CompetitorMember) -> Unit,
+    onDeleteGroup: () -> Unit,
 ) {
     val totalGroupHours = remember(rankedMembers) {
         rankedMembers.sumOf { it.totalHours.toDouble() }.toFloat()
@@ -496,20 +547,42 @@ private fun StudyGroupCompetitionCard(
                     Spacer(Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.clickable { onCopyInvite() },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "${group.dateRangeLabel} · ${group.inviteCode}",
-                            style = LatentText.MonoLabel,
-                            color = LatentColors.Accent,
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy invite code",
-                            tint = LatentColors.Accent,
-                            modifier = Modifier.size(12.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.clickable { onCopyInvite() },
+                        ) {
+                            Text(
+                                text = "${group.dateRangeLabel} · ${group.inviteCode}",
+                                style = LatentText.MonoLabel,
+                                color = LatentColors.Accent,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy invite code",
+                                tint = LatentColors.Accent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        if (isOwner) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF3A1E1E))
+                                    .clickable { onDeleteGroup() },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete study group",
+                                    tint = Color(0xFFFF6B6B),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                     }
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -765,6 +838,8 @@ private fun LeaderboardRow(
                         text = "${member.streakWeeks}w",
                         style = LatentText.MonoLabel,
                         color = LatentColors.Text3,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

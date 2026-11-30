@@ -278,18 +278,18 @@ fun RecordScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Focus Shield button
                     Surface(
                         shape = CircleShape,
-                        color = LatentColors.Surface.copy(alpha = 0.8f),
+                        color = LatentColors.Surface.copy(alpha = 0.85f),
                         modifier = Modifier
                             .border(1.dp, LatentColors.BorderStrong, CircleShape)
                             .clickable { onOpenBlockerSettings() },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -303,18 +303,21 @@ fun RecordScreen(
                                 text = if (persisted.appBlockerEnabled && blockedCount > 0) "$blockedCount" else "Off",
                                 style = LatentText.MonoLabel,
                                 color = LatentColors.Paper,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
 
                     // Camera On / Off toggle
-                    IconButton(
-                        onClick = { viewModel.toggleCameraOn() },
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(LatentColors.Surface.copy(alpha = 0.8f))
-                            .border(1.dp, LatentColors.BorderStrong, CircleShape),
+                            .background(LatentColors.Surface.copy(alpha = 0.85f))
+                            .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                            .clickable { viewModel.toggleCameraOn() },
                     ) {
                         Icon(
                             imageVector = if (recorder.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
@@ -325,13 +328,14 @@ fun RecordScreen(
                     }
 
                     if (recorder.isCameraOn && recorder.phase != RecordingPhase.PAUSED) {
-                        IconButton(
-                            onClick = { viewModel.flipCamera() },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(LatentColors.Surface.copy(alpha = 0.8f))
-                                .border(1.dp, LatentColors.BorderStrong, CircleShape),
+                                .background(LatentColors.Surface.copy(alpha = 0.85f))
+                                .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                .clickable { viewModel.flipCamera() },
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Cameraswitch,
@@ -343,13 +347,14 @@ fun RecordScreen(
                     }
 
                     if (recorder.phase == RecordingPhase.RECORDING) {
-                        IconButton(
-                            onClick = { viewModel.dimNow() },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(LatentColors.Surface.copy(alpha = 0.8f))
-                                .border(1.dp, LatentColors.BorderStrong, CircleShape),
+                                .background(LatentColors.Surface.copy(alpha = 0.85f))
+                                .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                .clickable { viewModel.dimNow() },
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Brightness2,

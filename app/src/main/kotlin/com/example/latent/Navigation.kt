@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,7 +60,10 @@ private enum class LatentTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun MainNavigation(viewModel: LatentViewModel = viewModel()) {
+fun MainNavigation(
+    requestedTab: Int = 0,
+    viewModel: LatentViewModel = viewModel(),
+) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val isSigningIn by viewModel.isSigningIn.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
@@ -72,11 +77,26 @@ fun MainNavigation(viewModel: LatentViewModel = viewModel()) {
         return
     }
 
-    var selectedTab by remember(currentUser?.uid) { mutableIntStateOf(0) }
+    var selectedTab by remember(currentUser?.uid) {
+        mutableIntStateOf(requestedTab.coerceIn(0, LatentTab.entries.lastIndex))
+    }
+    LaunchedEffect(requestedTab) {
+        selectedTab = requestedTab.coerceIn(0, LatentTab.entries.lastIndex)
+    }
     var showSettings by remember(currentUser?.uid) { mutableStateOf(false) }
 
     val recorder by viewModel.recorder.collectAsStateWithLifecycle()
     val studioSession by viewModel.studioSession.collectAsStateWithLifecycle()
+
+    // Keep screen awake during camera timelapse recording so Android doesn't sleep and stop CameraX
+    val view = LocalView.current
+    val keepScreenAwake = recorder.phase == RecordingPhase.RECORDING && recorder.isCameraOn
+    DisposableEffect(view, keepScreenAwake) {
+        view.keepScreenOn = keepScreenAwake
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
 
     // Honest clock rule: pause immediately when user switches out of Latent
     DisposableEffect(viewModel) {

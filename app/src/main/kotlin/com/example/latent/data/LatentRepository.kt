@@ -17,6 +17,10 @@ import com.example.latent.model.TimerOverlayStyle
 import com.example.latent.model.defaultBlockedApps
 import com.example.latent.model.defaultTags
 import com.example.latent.util.Formatters
+import com.example.latent.widget.LatentWidgetUpdater
+import com.example.latent.widget.WidgetLeaderRow
+import com.example.latent.widget.WidgetSnapshot
+import com.example.latent.widget.WidgetSnapshotStore
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
@@ -82,6 +86,8 @@ class LatentRepository(private val context: Context) {
 
         if (user == null) {
             _state.value = LatentPersistedState()
+            WidgetSnapshotStore.save(context, WidgetSnapshot(isSignedIn = false))
+            LatentWidgetUpdater.refreshAll(context)
             return
         }
 
@@ -463,6 +469,45 @@ class LatentRepository(private val context: Context) {
 
     fun selectGroup(groupId: String) {
         updateAndPersist { it.copy(activeGroupId = groupId) }
+    }
+
+    /** Delete a study group owned by the current user from local state and Firestore. */
+    fun deleteStudyGroup(group: StudyGroup) {
+        val uid = activeUid ?: return
+        if (group.ownerUid.isNotBlank() && group.ownerUid != uid) return
+
+        groupRegs.remove(group.id)?.forEach { it.remove() }
+        feedByGroup.remove(group.id)
+
+        updateAndPersist { st ->
+            val remainingGroups = st.groups.filterNot { it.id == group.id }
+            val remainingIds = st.groupIds.filterNot { it == group.id }
+            val nextActive = if (st.activeGroupId == group.id) {
+                remainingGroups.firstOrNull()?.id.orEmpty()
+            } else {
+                st.activeGroupId
+            }
+            st.copy(
+                groups = remainingGroups,
+                groupIds = remainingIds,
+                activeGroupId = nextActive,
+            )
+        }
+        rebuildCombinedFeed()
+
+        scope.launch {
+            try {
+                db.collection("groups").document(group.id).delete().await()
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "groupIds" to _state.value.groupIds,
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                        )
+                    )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun createStudyGroup(name: String) {
@@ -957,6 +1002,7 @@ class LatentRepository(private val context: Context) {
             if (!mergedById.containsKey(l.id)) mergedById[l.id] = l
         }
         _feedSessions.value = mergedById.values.sortedByDescending { it.startedAtMillis }
+        syncWidgetSnapshot()
     }
 
     private suspend fun ensureUserDocumentExists(user: FirebaseUser, initial: LatentPersistedState) {
@@ -1126,6 +1172,62 @@ class LatentRepository(private val context: Context) {
         _state.value = next
         val uid = activeUid ?: return
         persistLocalState(uid, next)
+        syncWidgetSnapshot()
+    }
+
+    private fun syncWidgetSnapshot() {
+        val uid = activeUid
+        if (uid == null) {
+            WidgetSnapshotStore.save(context, WidgetSnapshot(isSignedIn = false))
+            LatentWidgetUpdater.refreshAll(context)
+            return
+        }
+        val st = _state.value
+        val startOfDay = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todaySessions = st.sessions.filter { it.startedAtMillis >= startOfDay }
+        val todayMinutes = (todaySessions.sumOf { it.durationSeconds } / 60)
+
+        val activeGroup = st.groups.find { it.id == st.activeGroupId } ?: st.groups.firstOrNull()
+        val leaderboardTop = activeGroup?.members
+            ?.sortedByDescending { it.totalHours }
+            ?.take(3)
+            ?.map {
+                WidgetLeaderRow(
+                    handle = it.handle,
+                    hours = it.totalHours,
+                    isCurrentUser = it.isCurrentUser || it.uid == uid,
+                )
+            }
+            ?: emptyList()
+
+        val latestFeed = _feedSessions.value.firstOrNull { it.visibility != SessionVisibility.PRIVATE }
+
+        WidgetSnapshotStore.save(
+            context,
+            WidgetSnapshot(
+                isSignedIn = true,
+                userHandle = st.userHandle,
+                todayMinutes = todayMinutes,
+                goalMinutes = st.goalMinutes,
+                todaySessionsCount = todaySessions.size,
+                streakWeeks = st.streakWeeks,
+                activeGroupName = activeGroup?.name.orEmpty(),
+                leaderboardTop = leaderboardTop,
+                latestFeedAuthor = latestFeed?.userHandle.orEmpty(),
+                latestFeedTag = latestFeed?.tag.orEmpty(),
+                latestFeedDurationMinutes = latestFeed?.let { (it.durationSeconds / 60).coerceAtLeast(1) } ?: 0,
+                latestFeedCaption = latestFeed?.caption.orEmpty(),
+                latestFeedKudos = latestFeed?.kudosCount ?: 0,
+                latestFeedComments = latestFeed?.comments?.size ?: 0,
+                latestFeedDateLabel = latestFeed?.dateLabel.orEmpty(),
+            ),
+        )
+        LatentWidgetUpdater.refreshAll(context)
     }
 
     private fun userStateFile(uid: String): File {

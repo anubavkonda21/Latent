@@ -511,28 +511,43 @@ private fun NumbersAnalyticsPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("CONSISTENCY HEATMAP", style = LatentText.MonoLabel, color = LatentColors.Text3)
                         Spacer(Modifier.height(4.dp))
-                        Text("9 weeks of effort", fontFamily = GambarinoSerif, fontSize = 24.sp, color = LatentColors.Paper)
+                        Text(
+                            text = "9 weeks of effort",
+                            fontFamily = GambarinoSerif,
+                            fontSize = 22.sp,
+                            color = LatentColors.Paper,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
                     }
+                    Spacer(Modifier.width(10.dp))
                     Surface(
                         shape = CircleShape,
                         color = LatentColors.Control,
                         modifier = Modifier.border(1.dp, LatentColors.BorderStrong, CircleShape),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LocalFireDepartment,
                                 contentDescription = null,
                                 tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
-                            Text("$streakWeeks week streak", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = LatentColors.Paper)
+                            Text(
+                                text = "$streakWeeks week streak",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = LatentColors.Paper,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
