@@ -121,15 +121,15 @@ fun AddFriendSheet(
                     errorMsg = null
                     viewModel.addFriendByInput(input) { res ->
                         isSubmitting = false
-                        res.onSuccess { friendHandle ->
+                        res.onSuccess { statusMsg ->
                             Toast.makeText(
                                 context,
-                                "Added @$friendHandle as a friend!",
+                                statusMsg,
                                 Toast.LENGTH_SHORT,
                             ).show()
                             onDismiss()
                         }.onFailure { err ->
-                            errorMsg = err.message ?: "Could not add friend."
+                            errorMsg = err.message ?: "Could not send friend request."
                         }
                     }
                 },
@@ -152,7 +152,7 @@ fun AddFriendSheet(
                 } else {
                     Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Add Friend", fontWeight = FontWeight.Bold)
+                    Text("Send Request", fontWeight = FontWeight.Bold)
                 }
             }
 

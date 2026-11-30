@@ -254,11 +254,11 @@ fun SettingsAndBlockerScreen(
                                 friendCodeStatus = null
                                 viewModel.addFriendByInput(friendCodeInput) { res ->
                                     isConnecting = false
-                                    res.onSuccess { friendHandle ->
+                                    res.onSuccess { statusMsg ->
                                         friendCodeInput = ""
                                         friendCodeIsError = false
-                                        friendCodeStatus = "Connected with @$friendHandle!"
-                                        Toast.makeText(context, "Added @$friendHandle", Toast.LENGTH_SHORT).show()
+                                        friendCodeStatus = statusMsg
+                                        Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
                                     }.onFailure { err ->
                                         friendCodeIsError = true
                                         friendCodeStatus = err.message ?: "Invalid referral code."

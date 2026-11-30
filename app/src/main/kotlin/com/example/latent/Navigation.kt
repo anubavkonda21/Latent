@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.EmojiEvents
@@ -158,6 +159,7 @@ fun MainNavigation(
 
     val recorder by viewModel.recorder.collectAsStateWithLifecycle()
     val studioSession by viewModel.studioSession.collectAsStateWithLifecycle()
+    val incomingFriendRequests by viewModel.incomingFriendRequests.collectAsStateWithLifecycle()
 
     // Keep screen awake during camera timelapse / timed recording so Android doesn't sleep and interrupt CameraX or timers
     val view = LocalView.current
@@ -272,12 +274,22 @@ fun MainNavigation(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp),
-                        )
+                        Box {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            if (tab == LatentTab.CONNECT && incomingFriendRequests.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .background(LatentColors.Accent, CircleShape)
+                                )
+                            }
+                        }
                         Text(
                             text = tab.label,
                             fontFamily = InstrumentSans,

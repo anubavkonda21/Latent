@@ -2,6 +2,7 @@ package com.example.latent
 
 import com.example.latent.model.CompetitorMember
 import com.example.latent.model.FocusSession
+import com.example.latent.model.FriendRequest
 import com.example.latent.model.LatentPersistedState
 import com.example.latent.model.PomodoroPhase
 import com.example.latent.model.SessionVisibility
@@ -98,13 +99,17 @@ class LatentUnitTest {
         )
         assertEquals(null, ReferralLinks.extractReferralCode("@anubav"))
         assertEquals(
-            "https://latent.app/add?ref=LAT-7H2K9Q",
+            ReferralLinks.GITHUB_REPO_URL,
             ReferralLinks.buildFriendInviteLink("lat-7h2k9q"),
         )
+        val shareMsg = ReferralLinks.buildShareInviteMessage("anubav", "LAT-7H2K9Q")
+        assertTrue(shareMsg.contains(ReferralLinks.GITHUB_REPO_URL))
+        assertTrue(shareMsg.contains("star", ignoreCase = true))
+        assertTrue(shareMsg.contains("LAT-7H2K9Q"))
     }
 
     @Test
-    fun focusSession_multiCategoryDestinationsWorkTogether() {
+    fun focusSession_multiCategoryDestinationsAndSharedFramesWorkTogether() {
         val session = FocusSession(
             id = "s-1",
             userHandle = "anubav",
@@ -118,10 +123,23 @@ class LatentUnitTest {
             groupId = "grp-1",
             sharedWithFriends = true,
             sharedGroupIds = listOf("grp-1", "grp-2"),
+            sharedFrames = listOf("frameA", "frameB"),
         )
         assertTrue(session.sharesWithFriends())
         assertTrue(session.sharesWithGroups())
         assertEquals(listOf("grp-1", "grp-2"), session.effectiveGroupIds())
+        assertEquals(2, session.sharedFrames.size)
+
+        val req = FriendRequest(
+            fromUid = "uid-b",
+            fromHandle = "friendb",
+            toUid = "uid-a",
+            toHandle = "frienda",
+            viaCode = "LAT-7H2K9Q",
+            createdAtMillis = 1_700_000_000_000L,
+        )
+        assertEquals("uid-b", req.fromUid)
+        assertEquals("uid-a", req.toUid)
     }
 
     @Test

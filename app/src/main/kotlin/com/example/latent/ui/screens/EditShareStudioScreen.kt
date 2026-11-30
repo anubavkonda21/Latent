@@ -124,8 +124,15 @@ fun EditShareStudioScreen(
     var selectedVisibilities by remember(session.id) {
         mutableStateOf(
             buildSet {
-                if (session.sharesWithFriends()) add(SessionVisibility.FRIENDS)
-                if (session.sharesWithGroups()) add(SessionVisibility.GROUP)
+                val hasGroups = persisted.groups.isNotEmpty() || session.effectiveGroupIds().isNotEmpty()
+                if (session.sharesWithFriends() ||
+                    (session.visibility == SessionVisibility.GROUP && !hasGroups && persisted.friends.isNotEmpty())
+                ) {
+                    add(SessionVisibility.FRIENDS)
+                }
+                if (session.sharesWithGroups() && (hasGroups || persisted.friends.isEmpty())) {
+                    add(SessionVisibility.GROUP)
+                }
                 if (isEmpty()) add(SessionVisibility.PRIVATE)
             }
         )

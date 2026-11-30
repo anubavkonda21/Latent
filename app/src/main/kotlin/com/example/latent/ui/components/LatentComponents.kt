@@ -222,7 +222,7 @@ fun TimelapsePlaybackSurface(
     var bitmaps by remember(session.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var currentIndex by remember(session.id) { mutableIntStateOf(0) }
 
-    LaunchedEffect(session.id) {
+    LaunchedEffect(session.id, session.framePaths.size, session.sharedFrames.size) {
         bitmaps = TimelapseRenderer.loadSessionBitmaps(session, targetCount = 24, width = 432, height = 768)
     }
 

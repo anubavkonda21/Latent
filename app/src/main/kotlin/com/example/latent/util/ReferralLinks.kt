@@ -53,16 +53,16 @@ object ReferralLinks {
         return REFERRAL_CODE_REGEX.find(trimmed)?.value?.uppercase(Locale.US)
     }
 
-    fun buildFriendInviteLink(referralCode: String): String =
-        "https://latent.app/add?ref=${referralCode.trim().uppercase(Locale.US)}"
+    const val GITHUB_REPO_URL = "https://github.com/anubavkonda21/Latent"
+
+    fun buildFriendInviteLink(referralCode: String): String = GITHUB_REPO_URL
 
     fun buildShareInviteMessage(handle: String, referralCode: String): String {
         val cleanHandle = handle.trim().removePrefix("@").ifBlank { "friend" }
         val code = referralCode.trim().uppercase(Locale.US)
-        val link = buildFriendInviteLink(code)
         return "Join me on Latent (@$cleanHandle)!\n" +
-            "Add me using referral code: $code\n" +
-            "Or open this link: $link"
+            "Send me a friend request in the Connect tab using @$cleanHandle or referral code: $code\n" +
+            "Get the app & please star the repo on GitHub: $GITHUB_REPO_URL"
     }
 
     fun copyText(context: Context, label: String, text: String, toastMessage: String? = null) {

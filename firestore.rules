@@ -61,6 +61,28 @@ service cloud.firestore {
     //   - addedByCode: string (optional, immutable, <= 40 chars)
     //   - addedAtMillis: int (required, immutable, >= 0)
     //
+    // Subcollection: users/{uid}/friend_requests/{senderUid}
+    // Document ID: senderUid (incoming friend request for {uid} from {senderUid})
+    // Fields:
+    //   - fromUid: string (required, immutable, 1..128 chars, must equal {senderUid})
+    //   - fromHandle: string (required, immutable, 1..40 chars)
+    //   - fromAvatarColorHex: int (optional, immutable)
+    //   - toUid: string (required, immutable, 1..128 chars, must equal {uid})
+    //   - toHandle: string (required, immutable, 1..40 chars)
+    //   - viaCode: string (optional, immutable, <= 40 chars)
+    //   - createdAtMillis: int (required, immutable, >= 0)
+    //
+    // Subcollection: users/{uid}/sent_requests/{recipientUid}
+    // Document ID: recipientUid (outgoing friend request sent by {uid} to {recipientUid})
+    // Fields:
+    //   - fromUid: string (required, immutable, 1..128 chars, must equal {uid})
+    //   - fromHandle: string (required, immutable, 1..40 chars)
+    //   - fromAvatarColorHex: int (optional, immutable)
+    //   - toUid: string (required, immutable, 1..128 chars, must equal {recipientUid})
+    //   - toHandle: string (required, immutable, 1..40 chars)
+    //   - viaCode: string (optional, immutable, <= 40 chars)
+    //   - createdAtMillis: int (required, immutable, >= 0)
+    //
     // Subcollection: users/{uid}/presence/{docId}
     // Document ID: docId (e.g. 'status')
     // Fields:
@@ -75,7 +97,7 @@ service cloud.firestore {
     //
     // Subcollection: users/{uid}/friend_feed/{sessionId}
     // Document ID: sessionId
-    // Fields: same as groups/{groupId}/feed/{sessionId} (authorUid must equal {uid})
+    // Fields: same as groups/{groupId}/feed/{sessionId} including optional sharedFrames (list, <= 16 items) (authorUid must equal {uid})
     //
     // Subcollection: users/{uid}/sessions/{sessionId}
     // Document ID: sessionId
@@ -102,6 +124,7 @@ service cloud.firestore {
     //   - caption: string (optional, <= 500 chars)
     //   - groupId: string | null (optional, <= 128 chars)
     //   - isEditLocked: bool (optional)
+    //   - sharedFrames: list (optional, <= 16 items, compressed Base64 JPEG frames)
     //   - kudosUids: list (optional, <= 200 UIDs)
     //   - comments: list (optional, <= 200 items)
     //   - createdAtMillis: int (optional, immutable if set, >= 0)
@@ -158,6 +181,7 @@ service cloud.firestore {
     //   - stickerStyle: string (optional, StickerStyle enum)
     //   - timerOverlayStyle: string (optional, TimerOverlayStyle enum)
     //   - caption: string (optional, <= 500 chars)
+    //   - sharedFrames: list (optional, <= 16 items, compressed Base64 JPEG frames)
     //   - kudosUids: list (optional, <= 200 UIDs)
     //   - comments: list (optional, <= 200 items)
     //
@@ -375,6 +399,22 @@ service cloud.firestore {
         data.addedAtMillis >= 0;
     }
 
+    function isValidFriendRequest(data, recipientUid, senderUid) {
+      return hasOnlyAllowedFields([
+          'fromUid', 'fromHandle', 'fromAvatarColorHex',
+          'toUid', 'toHandle', 'viaCode', 'createdAtMillis'
+        ]) &&
+        hasRequiredFields(['fromUid', 'fromHandle', 'toUid', 'toHandle', 'createdAtMillis']) &&
+        recipientUid != senderUid &&
+        data.fromUid is string && data.fromUid == senderUid && data.fromUid.size() > 0 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid == recipientUid && data.toUid.size() > 0 && data.toUid.size() <= 128 &&
+        data.fromHandle is string && data.fromHandle.size() > 0 && data.fromHandle.size() <= 40 &&
+        data.toHandle is string && data.toHandle.size() > 0 && data.toHandle.size() <= 40 &&
+        (!('fromAvatarColorHex' in data) || data.fromAvatarColorHex is int) &&
+        (!('viaCode' in data) || (data.viaCode is string && data.viaCode.size() <= 40)) &&
+        data.createdAtMillis is int && data.createdAtMillis >= 0;
+    }
+
     function isValidPresence(data, uid) {
       return hasOnlyAllowedFields([
           'uid', 'handle', 'avatarColorHex', 'isLive', 'liveTag',
@@ -398,7 +438,7 @@ service cloud.firestore {
           'sharedWithFriends', 'sharedGroupIds',
           'isCameraOn', 'syntheticSceneSeed', 'stickerStyle', 'timerOverlayStyle',
           'trimStartFrac', 'trimEndFrac', 'playbackSpeed', 'caption',
-          'groupId', 'isEditLocked', 'kudosUids', 'comments', 'createdAtMillis'
+          'groupId', 'isEditLocked', 'sharedFrames', 'kudosUids', 'comments', 'createdAtMillis'
         ]) &&
         hasRequiredFields(['id', 'userUid', 'tag', 'durationSeconds', 'startedAtMillis']) &&
         data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
@@ -423,6 +463,7 @@ service cloud.firestore {
         (!('caption' in data) || (data.caption is string && data.caption.size() <= 500)) &&
         (!('groupId' in data) || data.groupId == null || (data.groupId is string && data.groupId.size() <= 128)) &&
         (!('isEditLocked' in data) || data.isEditLocked is bool) &&
+        (!('sharedFrames' in data) || (data.sharedFrames is list && data.sharedFrames.size() <= 16)) &&
         (!('kudosUids' in data) || (data.kudosUids is list && data.kudosUids.size() <= 200)) &&
         (!('comments' in data) || (data.comments is list && data.comments.size() <= 200)) &&
         (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0));
@@ -480,7 +521,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
           'id', 'authorUid', 'userHandle', 'avatarColorHex', 'tag', 'tagColorHex',
           'durationSeconds', 'startedAtMillis', 'dateLabel', 'stickerStyle',
-          'timerOverlayStyle', 'caption', 'kudosUids', 'comments'
+          'timerOverlayStyle', 'caption', 'sharedFrames', 'kudosUids', 'comments'
         ]) &&
         hasRequiredFields(['id', 'authorUid', 'tag', 'durationSeconds', 'startedAtMillis']) &&
         data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
@@ -495,6 +536,7 @@ service cloud.firestore {
         (!('stickerStyle' in data) || isValidStickerStyle(data.stickerStyle)) &&
         (!('timerOverlayStyle' in data) || isValidTimerOverlayStyle(data.timerOverlayStyle)) &&
         (!('caption' in data) || (data.caption is string && data.caption.size() <= 500)) &&
+        (!('sharedFrames' in data) || (data.sharedFrames is list && data.sharedFrames.size() <= 16)) &&
         (!('kudosUids' in data) || (data.kudosUids is list && data.kudosUids.size() <= 200)) &&
         (!('comments' in data) || (data.comments is list && data.comments.size() <= 200));
     }
@@ -558,16 +600,39 @@ service cloud.firestore {
         allow delete: if isOwner(uid);
       }
 
-      // Mutual friends links under {uid}
+      // Mutual friends links under {uid} (requires 2-way handshake on cross-user create)
       match /friends/{friendUid} {
         allow get: if isOwner(uid) || isOwner(friendUid);
         allow list: if isOwner(uid);
         allow create: if isAuthenticated() &&
           isValidFriendLink(request.resource.data, uid, friendUid) &&
-          (isOwner(uid) || isOwner(friendUid)) &&
+          (
+            isOwner(uid) ||
+            (isOwner(friendUid) &&
+             exists(/databases/$(database)/documents/users/$(friendUid)/friend_requests/$(uid)))
+          ) &&
           uid != friendUid;
         allow update: if false;
         allow delete: if isOwner(uid) || isOwner(friendUid);
+      }
+
+      // Incoming friend requests for {uid} from {senderUid}
+      match /friend_requests/{senderUid} {
+        allow read: if isOwner(uid) || isOwner(senderUid);
+        allow create: if isAuthenticated() &&
+          isValidFriendRequest(request.resource.data, uid, senderUid) &&
+          request.auth.uid == senderUid;
+        allow update: if false;
+        allow delete: if isOwner(uid) || isOwner(senderUid);
+      }
+
+      // Outgoing friend requests sent by {uid} to {recipientUid}
+      match /sent_requests/{recipientUid} {
+        allow read: if isOwner(uid) || isOwner(recipientUid);
+        allow create: if isOwner(uid) &&
+          isValidFriendRequest(request.resource.data, recipientUid, uid);
+        allow update: if false;
+        allow delete: if isOwner(uid) || isOwner(recipientUid);
       }
 
       // Friend-visible live recording presence (e.g. single doc 'status')

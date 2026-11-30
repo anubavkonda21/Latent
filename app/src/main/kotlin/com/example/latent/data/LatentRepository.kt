@@ -1,12 +1,14 @@
 package com.example.latent.data
 
 import android.content.Context
+import com.example.latent.camera.TimelapseRenderer
 import com.example.latent.model.BlockedAppConfig
 import com.example.latent.model.CompetitorMember
 import com.example.latent.model.FocusSession
 import com.example.latent.model.FocusTag
 import com.example.latent.model.FriendLiveStatus
 import com.example.latent.model.FriendProfile
+import com.example.latent.model.FriendRequest
 import com.example.latent.model.LatentPersistedState
 import com.example.latent.model.NudgeNotification
 import com.example.latent.model.SessionComment
@@ -66,12 +68,15 @@ class LatentRepository(private val context: Context) {
     private var sessionsReg: ListenerRegistration? = null
     private var nudgesReg: ListenerRegistration? = null
     private var friendsReg: ListenerRegistration? = null
+    private var incomingReqReg: ListenerRegistration? = null
+    private var sentReqReg: ListenerRegistration? = null
     private val groupRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
     private val friendDetailRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
     private val feedByGroup = mutableMapOf<String, List<FocusSession>>()
     private val feedByFriend = mutableMapOf<String, List<FocusSession>>()
     private val pendingDeleteIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val pendingUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val backfilledSessionIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     @Volatile private var referralGenerationInFlightForUid: String? = null
 
     private val _state = MutableStateFlow(LatentPersistedState())
@@ -82,6 +87,12 @@ class LatentRepository(private val context: Context) {
 
     private val _liveFriends = MutableStateFlow<List<FriendLiveStatus>>(emptyList())
     val liveFriends: StateFlow<List<FriendLiveStatus>> = _liveFriends.asStateFlow()
+
+    private val _incomingFriendRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
+    val incomingFriendRequests: StateFlow<List<FriendRequest>> = _incomingFriendRequests.asStateFlow()
+
+    private val _sentFriendRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
+    val sentFriendRequests: StateFlow<List<FriendRequest>> = _sentFriendRequests.asStateFlow()
 
     private val _activeNudge = MutableStateFlow<NudgeNotification?>(null)
     val activeNudge: StateFlow<NudgeNotification?> = _activeNudge.asStateFlow()
@@ -99,9 +110,12 @@ class LatentRepository(private val context: Context) {
         feedByFriend.clear()
         pendingDeleteIds.clear()
         pendingUploadIds.clear()
+        backfilledSessionIds.clear()
         referralGenerationInFlightForUid = null
         _feedSessions.value = emptyList()
         _liveFriends.value = emptyList()
+        _incomingFriendRequests.value = emptyList()
+        _sentFriendRequests.value = emptyList()
         _activeNudge.value = null
 
         if (user == null) {
@@ -248,6 +262,18 @@ class LatentRepository(private val context: Context) {
         val id = "usr-${UUID.randomUUID().toString().take(8)}"
         val current = _state.value
         val activeGroupId = current.activeGroupId.takeIf { it.isNotBlank() } ?: current.groupIds.firstOrNull()
+        // If user has Friends connected and no Study Groups, auto-include Friends rather than dropping group share
+        val resolvedVisibility = if (visibility == SessionVisibility.GROUP && current.groupIds.isEmpty() && current.friends.isNotEmpty()) {
+            SessionVisibility.FRIENDS
+        } else {
+            visibility
+        }
+        val shareFriends = resolvedVisibility == SessionVisibility.FRIENDS
+        val targetGroupIds = if (resolvedVisibility == SessionVisibility.GROUP && activeGroupId != null) {
+            listOf(activeGroupId)
+        } else {
+            emptyList()
+        }
 
         val session = FocusSession(
             id = id,
@@ -259,14 +285,14 @@ class LatentRepository(private val context: Context) {
             durationSeconds = durationSeconds.coerceAtLeast(1),
             startedAtMillis = startedAtMillis,
             dateLabel = Formatters.formatDateLabel(startedAtMillis),
-            visibility = visibility,
+            visibility = resolvedVisibility,
             isCameraOn = isCameraOn,
             framePaths = framePaths,
             syntheticSceneSeed = (startedAtMillis % 6).toInt(),
             caption = caption,
-            groupId = if (visibility == SessionVisibility.GROUP) activeGroupId else null,
-            sharedWithFriends = visibility == SessionVisibility.FRIENDS,
-            sharedGroupIds = if (visibility == SessionVisibility.GROUP && activeGroupId != null) listOf(activeGroupId) else emptyList(),
+            groupId = targetGroupIds.firstOrNull(),
+            sharedWithFriends = shareFriends,
+            sharedGroupIds = targetGroupIds,
             createdAtMillis = System.currentTimeMillis(),
         )
 
@@ -284,9 +310,26 @@ class LatentRepository(private val context: Context) {
             pendingUploadIds.add(session.id)
             scope.launch {
                 try {
+                    val encodedFrames = if (session.isCameraOn && (session.sharesWithFriends() || session.effectiveGroupIds().isNotEmpty())) {
+                        TimelapseRenderer.encodeSharedFrames(session)
+                    } else {
+                        emptyList()
+                    }
+                    val uploadSession = if (encodedFrames.isNotEmpty()) {
+                        updateAndPersist { st ->
+                            st.copy(
+                                sessions = st.sessions.map {
+                                    if (it.id == session.id) it.copy(sharedFrames = encodedFrames) else it
+                                }
+                            )
+                        }
+                        session.copy(sharedFrames = encodedFrames)
+                    } else {
+                        session
+                    }
                     db.collection("users").document(uid)
                         .collection("sessions").document(session.id)
-                        .set(sessionToFirestoreMap(session, uid))
+                        .set(sessionToFirestoreMap(uploadSession, uid))
                         .await()
                     pendingUploadIds.remove(session.id)
 
@@ -302,11 +345,11 @@ class LatentRepository(private val context: Context) {
                         syncMyGroupMemberStats(uid)
                     }
                     syncPublishedDestinationsToCloud(
-                        session = session,
+                        session = uploadSession,
                         uid = uid,
                         previousGroupIds = emptyList(),
                     )
-                    if (visibility == SessionVisibility.PRIVATE) {
+                    if (uploadSession.visibility == SessionVisibility.PRIVATE && !uploadSession.sharesWithFriends() && uploadSession.effectiveGroupIds().isEmpty()) {
                         setLiveRecordingStatus(false, null, null)
                     }
                 } catch (_: Exception) {
@@ -393,15 +436,34 @@ class LatentRepository(private val context: Context) {
         val finalUpdated = updated ?: return
         scope.launch {
             try {
+                val encodedFrames = if (finalUpdated.isCameraOn && (finalUpdated.sharesWithFriends() || finalUpdated.effectiveGroupIds().isNotEmpty())) {
+                    TimelapseRenderer.encodeSharedFrames(finalUpdated)
+                } else {
+                    emptyList()
+                }
+                val withFrames = if (encodedFrames.isNotEmpty()) {
+                    updateAndPersist { st ->
+                        st.copy(
+                            sessions = st.sessions.map {
+                                if (it.id == sessionId) it.copy(sharedFrames = encodedFrames) else it
+                            }
+                        )
+                    }
+                    finalUpdated.copy(sharedFrames = encodedFrames)
+                } else {
+                    finalUpdated
+                }
+
                 db.collection("users").document(uid)
                     .collection("sessions").document(sessionId)
-                    .set(sessionToFirestoreMap(finalUpdated, uid), SetOptions.merge())
+                    .set(sessionToFirestoreMap(withFrames, uid), SetOptions.merge())
 
                 syncPublishedDestinationsToCloud(
-                    session = finalUpdated,
+                    session = withFrames,
                     uid = uid,
                     previousGroupIds = prevGroupIds,
                 )
+                rebuildCombinedFeed()
             } catch (_: Exception) {
             }
         }
@@ -446,18 +508,20 @@ class LatentRepository(private val context: Context) {
         val existingSnap = runCatching { feedRef.get().await() }.getOrNull()
         if (existingSnap != null && existingSnap.exists()) {
             // Update visual/caption fields only so kudosUids & comments are preserved
+            val updateMap = mutableMapOf<String, Any>(
+                "userHandle" to session.userHandle.take(40),
+                "avatarColorHex" to session.avatarColorHex,
+                "tag" to session.tag.take(40),
+                "tagColorHex" to session.tagColorHex,
+                "stickerStyle" to session.stickerStyle.name,
+                "timerOverlayStyle" to session.timerOverlayStyle.name,
+                "caption" to session.caption.take(500),
+            )
+            if (session.sharedFrames.isNotEmpty()) {
+                updateMap["sharedFrames"] = session.sharedFrames.take(16)
+            }
             runCatching {
-                feedRef.update(
-                    mapOf(
-                        "userHandle" to session.userHandle.take(40),
-                        "avatarColorHex" to session.avatarColorHex,
-                        "tag" to session.tag.take(40),
-                        "tagColorHex" to session.tagColorHex,
-                        "stickerStyle" to session.stickerStyle.name,
-                        "timerOverlayStyle" to session.timerOverlayStyle.name,
-                        "caption" to session.caption.take(500),
-                    )
-                ).await()
+                feedRef.update(updateMap).await()
             }
         } else {
             runCatching {
@@ -1134,7 +1198,7 @@ class LatentRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    /** Connect as mutual friends using a unique referral code (`LAT-XXXXXX`), invite link, or `@handle`. */
+    /** Send a two-way friend request (or auto-accept if they already requested you) by code, link, or @handle. */
     suspend fun addFriendByInput(rawInput: String): Result<String> {
         val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
         val myState = _state.value
@@ -1179,29 +1243,108 @@ class LatentRepository(private val context: Context) {
                 error("That's your own referral code!")
             }
 
-            val now = System.currentTimeMillis()
             val myFriendRef = db.collection("users").document(uid).collection("friends").document(friendUid)
-            val theirFriendRef = db.collection("users").document(friendUid).collection("friends").document(uid)
+            if (runCatching { myFriendRef.get().await().exists() }.getOrDefault(false)) {
+                return@runCatching "Already friends with @$friendHandle"
+            }
 
-            val myExisting = myFriendRef.get().await()
-            if (!myExisting.exists()) {
+            val incomingFromTarget = _incomingFriendRequests.value.firstOrNull { it.fromUid == friendUid }
+                ?: runCatching {
+                    val reqSnap = db.collection("users").document(uid)
+                        .collection("friend_requests").document(friendUid).get().await()
+                    if (reqSnap.exists()) {
+                        FriendRequest(
+                            fromUid = reqSnap.getString("fromUid") ?: friendUid,
+                            fromHandle = reqSnap.getString("fromHandle") ?: friendHandle,
+                            fromAvatarColorHex = reqSnap.getLong("fromAvatarColorHex") ?: friendColor,
+                            toUid = reqSnap.getString("toUid") ?: uid,
+                            toHandle = reqSnap.getString("toHandle") ?: myState.userHandle,
+                            viaCode = reqSnap.getString("viaCode") ?: viaCode,
+                            createdAtMillis = reqSnap.getLong("createdAtMillis") ?: 0L,
+                        )
+                    } else null
+                }.getOrNull()
+
+            if (incomingFromTarget != null) {
+                return@runCatching acceptFriendRequest(incomingFromTarget).getOrThrow()
+            }
+
+            val now = System.currentTimeMillis()
+            val myHandle = myState.userHandle.trim().take(40).ifBlank { "user" }
+            val targetHandleClean = friendHandle.trim().take(40).ifBlank { "user" }
+            val payload = mapOf(
+                "fromUid" to uid,
+                "fromHandle" to myHandle,
+                "fromAvatarColorHex" to myState.userAvatarColorHex,
+                "toUid" to friendUid,
+                "toHandle" to targetHandleClean,
+                "viaCode" to viaCode.take(40),
+                "createdAtMillis" to now,
+            )
+
+            val incomingRef = db.collection("users").document(friendUid)
+                .collection("friend_requests").document(uid)
+            val sentRef = db.collection("users").document(uid)
+                .collection("sent_requests").document(friendUid)
+
+            val alreadyPending = runCatching { incomingRef.get().await().exists() }.getOrDefault(false)
+            if (!alreadyPending) {
+                incomingRef.set(payload).await()
+            }
+            val sentExists = runCatching { sentRef.get().await().exists() }.getOrDefault(false)
+            if (!sentExists) {
+                sentRef.set(payload).await()
+            }
+
+            val outgoingReq = FriendRequest(
+                fromUid = uid,
+                fromHandle = myHandle,
+                fromAvatarColorHex = myState.userAvatarColorHex,
+                toUid = friendUid,
+                toHandle = targetHandleClean,
+                viaCode = viaCode.take(40),
+                createdAtMillis = now,
+            )
+            _sentFriendRequests.value = (listOf(outgoingReq) + _sentFriendRequests.value.filterNot { it.toUid == friendUid })
+            showTransientBanner(targetHandleClean, "Friend request sent to @$targetHandleClean")
+            "Friend request sent to @$targetHandleClean"
+        }
+    }
+
+    /** Accept an incoming two-way friend request, creating mutual friend links before clearing the request. */
+    suspend fun acceptFriendRequest(req: FriendRequest): Result<String> {
+        val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val myState = _state.value
+        val fromUid = req.fromUid.trim()
+        if (fromUid.isBlank() || fromUid == uid) {
+            return Result.failure(IllegalArgumentException("Invalid friend request."))
+        }
+        return runCatching {
+            val now = System.currentTimeMillis()
+            val myHandle = myState.userHandle.trim().take(40).ifBlank { "user" }
+            val friendHandle = req.fromHandle.trim().take(40).ifBlank { "friend" }
+            val viaCode = req.viaCode.take(40)
+
+            val myFriendRef = db.collection("users").document(uid).collection("friends").document(fromUid)
+            val theirFriendRef = db.collection("users").document(fromUid).collection("friends").document(uid)
+
+            if (!runCatching { myFriendRef.get().await().exists() }.getOrDefault(false)) {
                 myFriendRef.set(
                     mapOf(
-                        "friendUid" to friendUid,
-                        "handle" to friendHandle.take(40),
-                        "avatarColorHex" to friendColor,
+                        "friendUid" to fromUid,
+                        "handle" to friendHandle,
+                        "avatarColorHex" to req.fromAvatarColorHex,
                         "addedByCode" to viaCode,
                         "addedAtMillis" to now,
                     )
                 ).await()
             }
 
-            val theirExisting = theirFriendRef.get().await()
-            if (!theirExisting.exists()) {
+            if (!runCatching { theirFriendRef.get().await().exists() }.getOrDefault(false)) {
                 theirFriendRef.set(
                     mapOf(
                         "friendUid" to uid,
-                        "handle" to myState.userHandle.take(40).ifBlank { "user" },
+                        "handle" to myHandle,
                         "avatarColorHex" to myState.userAvatarColorHex,
                         "addedByCode" to viaCode,
                         "addedAtMillis" to now,
@@ -1209,20 +1352,57 @@ class LatentRepository(private val context: Context) {
                 ).await()
             }
 
+            // Delete request docs only after mutual links exist so rules validating friend_requests succeed.
+            runCatching {
+                db.collection("users").document(uid).collection("friend_requests").document(fromUid).delete().await()
+            }
+            runCatching {
+                db.collection("users").document(fromUid).collection("sent_requests").document(uid).delete().await()
+            }
+
+            _incomingFriendRequests.value = _incomingFriendRequests.value.filterNot { it.fromUid == fromUid }
             val newFriend = FriendProfile(
-                uid = friendUid,
+                uid = fromUid,
                 handle = friendHandle,
-                avatarColorHex = friendColor,
+                avatarColorHex = req.fromAvatarColorHex,
                 addedByCode = viaCode,
                 addedAtMillis = now,
             )
             updateAndPersist { cur ->
-                val without = cur.friends.filterNot { it.uid == friendUid }
+                val without = cur.friends.filterNot { it.uid == fromUid }
                 cur.copy(friends = listOf(newFriend) + without)
             }
-            ensureFriendDetailListeners((_state.value.friends.map { it.uid } + friendUid).distinct())
+            ensureFriendDetailListeners((_state.value.friends.map { it.uid } + fromUid).distinct())
+            backfilledSessionIds.clear()
+            scope.launch { backfillPublishedSessionsToCloud(uid, _state.value.sessions, forceFriendBackfill = true) }
             showTransientBanner(friendHandle, "You and @$friendHandle are now friends!")
-            friendHandle
+            "You and @$friendHandle are now friends!"
+        }
+    }
+
+    fun declineFriendRequest(req: FriendRequest) {
+        val uid = activeUid ?: return
+        _incomingFriendRequests.value = _incomingFriendRequests.value.filterNot { it.fromUid == req.fromUid }
+        scope.launch {
+            runCatching {
+                db.collection("users").document(uid).collection("friend_requests").document(req.fromUid).delete().await()
+            }
+            runCatching {
+                db.collection("users").document(req.fromUid).collection("sent_requests").document(uid).delete().await()
+            }
+        }
+    }
+
+    fun cancelSentFriendRequest(req: FriendRequest) {
+        val uid = activeUid ?: return
+        _sentFriendRequests.value = _sentFriendRequests.value.filterNot { it.toUid == req.toUid }
+        scope.launch {
+            runCatching {
+                db.collection("users").document(req.toUid).collection("friend_requests").document(uid).delete().await()
+            }
+            runCatching {
+                db.collection("users").document(uid).collection("sent_requests").document(req.toUid).delete().await()
+            }
         }
     }
 
@@ -1243,7 +1423,71 @@ class LatentRepository(private val context: Context) {
             runCatching {
                 db.collection("users").document(friendUid).collection("friends").document(uid).delete().await()
             }
+            runCatching {
+                db.collection("users").document(uid).collection("friend_requests").document(friendUid).delete().await()
+            }
+            runCatching {
+                db.collection("users").document(friendUid).collection("sent_requests").document(uid).delete().await()
+            }
         }
+    }
+
+    private suspend fun backfillPublishedSessionsToCloud(
+        uid: String,
+        sessions: List<FocusSession>,
+        forceFriendBackfill: Boolean = false,
+    ) {
+        val hasFriends = _state.value.friends.isNotEmpty()
+        sessions.forEach { s ->
+            if (pendingDeleteIds.contains(s.id)) return@forEach
+            val promoteUngrouped = s.visibility == SessionVisibility.GROUP &&
+                s.effectiveGroupIds().isEmpty() &&
+                hasFriends
+            val shouldShareFriends = s.sharesWithFriends() || promoteUngrouped
+            val hasGroups = s.effectiveGroupIds().isNotEmpty()
+            if (!shouldShareFriends && !hasGroups) return@forEach
+            if (!forceFriendBackfill && backfilledSessionIds.contains(s.id)) return@forEach
+            backfilledSessionIds.add(s.id)
+
+            try {
+                val encodedFrames = if (s.sharedFrames.isEmpty() && s.isCameraOn && s.framePaths.isNotEmpty()) {
+                    TimelapseRenderer.encodeSharedFrames(s)
+                } else {
+                    s.sharedFrames
+                }
+                val resolved = s.copy(
+                    visibility = if (promoteUngrouped) SessionVisibility.FRIENDS else s.visibility,
+                    sharedWithFriends = shouldShareFriends,
+                    sharedFrames = encodedFrames,
+                )
+                if (promoteUngrouped || encodedFrames.size != s.sharedFrames.size) {
+                    updateAndPersist { st ->
+                        st.copy(
+                            sessions = st.sessions.map { cur ->
+                                if (cur.id == s.id) {
+                                    cur.copy(
+                                        visibility = resolved.visibility,
+                                        sharedWithFriends = resolved.sharedWithFriends,
+                                        sharedFrames = resolved.sharedFrames,
+                                    )
+                                } else cur
+                            }
+                        )
+                    }
+                    db.collection("users").document(uid)
+                        .collection("sessions").document(s.id)
+                        .set(sessionToFirestoreMap(resolved, uid), SetOptions.merge())
+                        .await()
+                }
+                syncPublishedDestinationsToCloud(
+                    session = resolved,
+                    uid = uid,
+                    previousGroupIds = emptyList(),
+                )
+            } catch (_: Exception) {
+            }
+        }
+        rebuildCombinedFeed()
     }
 
     fun nudgeFriend(friend: FriendProfile) {
@@ -1470,6 +1714,12 @@ class LatentRepository(private val context: Context) {
                     val resolvedGroupId = doc.getString("groupId") ?: feedOverride?.groupId ?: existing?.groupId
                     val docGroupIds = (doc.get("sharedGroupIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                     val docSharedFriends = doc.getBoolean("sharedWithFriends") ?: (vis == SessionVisibility.FRIENDS)
+                    val docSharedFrames = (doc.get("sharedFrames") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    val resolvedSharedFrames = when {
+                        docSharedFrames.isNotEmpty() -> docSharedFrames
+                        feedOverride != null && feedOverride.sharedFrames.isNotEmpty() -> feedOverride.sharedFrames
+                        else -> existing?.sharedFrames ?: emptyList()
+                    }
 
                     FocusSession(
                         id = id,
@@ -1484,6 +1734,7 @@ class LatentRepository(private val context: Context) {
                         visibility = vis,
                         isCameraOn = doc.getBoolean("isCameraOn") ?: true,
                         framePaths = existing?.framePaths ?: emptyList(),
+                        sharedFrames = resolvedSharedFrames,
                         syntheticSceneSeed = (doc.getLong("syntheticSceneSeed") ?: 0L).toInt(),
                         stickerStyle = stkr,
                         timerOverlayStyle = tmr,
@@ -1506,6 +1757,7 @@ class LatentRepository(private val context: Context) {
                 }.filter { !pendingDeleteIds.contains(it.id) }
                     .sortedByDescending { it.startedAtMillis }
 
+                var mergedForBackfill: List<FocusSession> = emptyList()
                 updateAndPersist { st ->
                     val merged = if (remoteSessions.isNotEmpty() || !snap.metadata.isFromCache) {
                         // Keep only genuinely pending local uploads not yet reflected in Firestore
@@ -1519,12 +1771,16 @@ class LatentRepository(private val context: Context) {
                     } else {
                         st.sessions.filter { !pendingDeleteIds.contains(it.id) }
                     }
+                    mergedForBackfill = merged
                     st.copy(
                         sessions = merged,
                         streakWeeks = computeDailyStreak(merged),
                     )
                 }
                 rebuildCombinedFeed()
+                if (mergedForBackfill.isNotEmpty()) {
+                    scope.launch { backfillPublishedSessionsToCloud(uid, mergedForBackfill) }
+                }
             }
 
         nudgesReg = db.collection("users").document(uid).collection("nudges")
@@ -1564,11 +1820,52 @@ class LatentRepository(private val context: Context) {
                     )
                 }.sortedByDescending { it.addedAtMillis }
 
+                val hadFriendsBefore = _state.value.friends.size
                 updateAndPersist { st -> st.copy(friends = remoteFriends) }
                 ensureFriendDetailListeners(remoteFriends.map { it.uid })
+                if (remoteFriends.size > hadFriendsBefore && remoteFriends.isNotEmpty()) {
+                    backfilledSessionIds.clear()
+                    scope.launch { backfillPublishedSessionsToCloud(uid, _state.value.sessions) }
+                }
                 tickLiveFriends()
             }
         ensureFriendDetailListeners(_state.value.friends.map { it.uid })
+
+        incomingReqReg = db.collection("users").document(uid).collection("friend_requests")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                _incomingFriendRequests.value = snap.documents.mapNotNull { doc ->
+                    val fromUid = doc.getString("fromUid") ?: doc.id
+                    if (fromUid.isBlank()) return@mapNotNull null
+                    FriendRequest(
+                        fromUid = fromUid,
+                        fromHandle = doc.getString("fromHandle") ?: "user",
+                        fromAvatarColorHex = doc.getLong("fromAvatarColorHex") ?: 0xFFE8C95F,
+                        toUid = doc.getString("toUid") ?: uid,
+                        toHandle = doc.getString("toHandle") ?: _state.value.userHandle,
+                        viaCode = doc.getString("viaCode") ?: "",
+                        createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
+                    )
+                }.sortedByDescending { it.createdAtMillis }
+            }
+
+        sentReqReg = db.collection("users").document(uid).collection("sent_requests")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                _sentFriendRequests.value = snap.documents.mapNotNull { doc ->
+                    val toUid = doc.getString("toUid") ?: doc.id
+                    if (toUid.isBlank()) return@mapNotNull null
+                    FriendRequest(
+                        fromUid = doc.getString("fromUid") ?: uid,
+                        fromHandle = doc.getString("fromHandle") ?: _state.value.userHandle,
+                        fromAvatarColorHex = doc.getLong("fromAvatarColorHex") ?: _state.value.userAvatarColorHex,
+                        toUid = toUid,
+                        toHandle = doc.getString("toHandle") ?: "user",
+                        viaCode = doc.getString("viaCode") ?: "",
+                        createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
+                    )
+                }.sortedByDescending { it.createdAtMillis }
+            }
     }
 
     private fun parseCommentsList(rawList: Any?): List<SessionComment> =
@@ -1602,6 +1899,7 @@ class LatentRepository(private val context: Context) {
     ): FocusSession {
         val kudosUids = (doc.get("kudosUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
         val comments = parseCommentsList(doc.get("comments"))
+        val sharedFrames = (doc.get("sharedFrames") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
 
         return FocusSession(
             id = doc.getString("id") ?: doc.id,
@@ -1614,6 +1912,7 @@ class LatentRepository(private val context: Context) {
             startedAtMillis = doc.getLong("startedAtMillis") ?: 0L,
             dateLabel = doc.getString("dateLabel") ?: "",
             visibility = visibility,
+            sharedFrames = sharedFrames,
             stickerStyle = doc.getString("stickerStyle")
                 ?.let { runCatching { StickerStyle.valueOf(it) }.getOrNull() }
                 ?: StickerStyle.CLASSIC,
@@ -1856,6 +2155,11 @@ class LatentRepository(private val context: Context) {
             val base = existing ?: incoming
             val bestKudos = if (incoming.kudosUids.size >= base.kudosUids.size) incoming.kudosUids else base.kudosUids
             val bestComments = if (incoming.comments.size >= base.comments.size) incoming.comments else base.comments
+            val resolvedSharedFrames = when {
+                incoming.sharedFrames.isNotEmpty() -> incoming.sharedFrames
+                local != null && local.sharedFrames.isNotEmpty() -> local.sharedFrames
+                else -> base.sharedFrames
+            }
             mergedById[incoming.id] = base.copy(
                 groupId = mergedGroupIds.firstOrNull(),
                 sharedGroupIds = mergedGroupIds,
@@ -1865,6 +2169,7 @@ class LatentRepository(private val context: Context) {
                 hasUserKudos = activeUid?.let { bestKudos.contains(it) } ?: base.hasUserKudos,
                 comments = bestComments,
                 framePaths = local?.framePaths ?: base.framePaths,
+                sharedFrames = resolvedSharedFrames,
                 trimStartFrac = local?.trimStartFrac ?: base.trimStartFrac,
                 trimEndFrac = local?.trimEndFrac ?: base.trimEndFrac,
                 playbackSpeed = local?.playbackSpeed ?: base.playbackSpeed,
@@ -2041,6 +2346,7 @@ class LatentRepository(private val context: Context) {
         "sharedWithFriends" to s.sharedWithFriends,
         "sharedGroupIds" to s.sharedGroupIds.take(50),
         "isEditLocked" to s.isEditLocked,
+        "sharedFrames" to s.sharedFrames.take(16),
         "kudosUids" to s.kudosUids.take(200),
         "comments" to commentsToFirestoreList(s.comments.take(200)),
         "createdAtMillis" to s.createdAtMillis,
@@ -2059,6 +2365,7 @@ class LatentRepository(private val context: Context) {
         "stickerStyle" to s.stickerStyle.name,
         "timerOverlayStyle" to s.timerOverlayStyle.name,
         "caption" to s.caption.take(500),
+        "sharedFrames" to s.sharedFrames.take(16),
         "kudosUids" to s.kudosUids.take(200),
         "comments" to commentsToFirestoreList(s.comments.take(200)),
     )
@@ -2190,6 +2497,10 @@ class LatentRepository(private val context: Context) {
         sessionsReg?.remove(); sessionsReg = null
         nudgesReg?.remove(); nudgesReg = null
         friendsReg?.remove(); friendsReg = null
+        incomingReqReg?.remove(); incomingReqReg = null
+        sentReqReg?.remove(); sentReqReg = null
+        _incomingFriendRequests.value = emptyList()
+        _sentFriendRequests.value = emptyList()
         groupRegs.values.flatten().forEach { it.remove() }
         groupRegs.clear()
         friendDetailRegs.values.flatten().forEach { it.remove() }

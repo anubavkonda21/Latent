@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +71,8 @@ fun ConnectScreen(
 ) {
     val context = LocalContext.current
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val incomingRequests by viewModel.incomingFriendRequests.collectAsStateWithLifecycle()
+    val sentRequests by viewModel.sentFriendRequests.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<UserSearchHit>>(emptyList()) }
@@ -77,6 +81,8 @@ fun ConnectScreen(
     var removeFriendTarget by remember { mutableStateOf<FriendProfile?>(null) }
 
     val friendUids = remember(persisted.friends) { persisted.friends.map { it.uid }.toSet() }
+    val incomingByUid = remember(incomingRequests) { incomingRequests.associateBy { it.fromUid } }
+    val sentByUid = remember(sentRequests) { sentRequests.associateBy { it.toUid } }
     val extractedCode = remember(searchQuery) { ReferralLinks.extractReferralCode(searchQuery) }
 
     LaunchedEffect(searchQuery) {
@@ -96,11 +102,11 @@ fun ConnectScreen(
         connectingTarget = trackingKey
         viewModel.addFriendByInput(input) { res ->
             connectingTarget = null
-            res.onSuccess { friendHandle ->
-                Toast.makeText(context, "Connected with @$friendHandle!", Toast.LENGTH_SHORT).show()
+            res.onSuccess { statusMsg ->
+                Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
                 if (extractedCode != null) searchQuery = ""
             }.onFailure { err ->
-                Toast.makeText(context, err.message ?: "Could not connect", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, err.message ?: "Could not send request", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -171,7 +177,114 @@ fun ConnectScreen(
                         } else {
                             Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Connect via code $extractedCode", fontWeight = FontWeight.Bold)
+                            Text("Send request via code $extractedCode", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Incoming 2-way friend requests (Instagram-style accept / decline)
+        if (incomingRequests.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = LatentColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, LatentColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "FRIEND REQUESTS · ${incomingRequests.size}",
+                            style = LatentText.MonoLabel,
+                            color = LatentColors.Accent,
+                        )
+                        incomingRequests.forEach { req ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(LatentColors.Bg.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                    .border(1.dp, LatentColors.Border, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                UserAvatarBadge(
+                                    handle = req.fromHandle,
+                                    colorHex = req.fromAvatarColorHex,
+                                    size = 36.dp,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${req.fromHandle}",
+                                        fontFamily = InstrumentSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = LatentColors.Paper,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Wants to share study feeds",
+                                        fontSize = 11.sp,
+                                        color = LatentColors.Text3,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = LatentColors.Control,
+                                        modifier = Modifier
+                                            .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                            .clickable { viewModel.declineFriendRequest(req) },
+                                    ) {
+                                        Box(modifier = Modifier.padding(8.dp)) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Decline",
+                                                tint = LatentColors.Text2,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = LatentColors.Accent,
+                                        modifier = Modifier.clickable(enabled = connectingTarget == null) {
+                                            connectingTarget = req.fromUid
+                                            viewModel.acceptFriendRequest(req) { res ->
+                                                connectingTarget = null
+                                                res.onSuccess { msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "Could not accept", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (connectingTarget == req.fromUid) {
+                                                CircularProgressIndicator(
+                                                    color = LatentColors.OnAccent,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                            } else {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = LatentColors.OnAccent, modifier = Modifier.size(14.dp))
+                                                Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LatentColors.OnAccent)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -224,6 +337,8 @@ fun ConnectScreen(
                         searchResults.forEach { hit ->
                             val isFriend = hit.uid in friendUids
                             val existingFriend = if (isFriend) persisted.friends.find { it.uid == hit.uid } else null
+                            val incomingReq = incomingByUid[hit.uid]
+                            val sentReq = sentByUid[hit.uid]
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -234,7 +349,7 @@ fun ConnectScreen(
                             ) {
                                 UserAvatarBadge(
                                     handle = hit.handle,
-                                    colorHex = existingFriend?.avatarColorHex ?: 0xFFE8C95F,
+                                    colorHex = existingFriend?.avatarColorHex ?: incomingReq?.fromAvatarColorHex ?: 0xFFE8C95F,
                                     size = 36.dp,
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -249,50 +364,114 @@ fun ConnectScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (isFriend) "Connected · Shares Friends feed" else "Tap Connect to share videos",
+                                        text = when {
+                                            isFriend -> "Connected · Shares Friends feed"
+                                            incomingReq != null -> "Sent you a friend request"
+                                            sentReq != null -> "Requested · Waiting to accept"
+                                            else -> "Tap Request to connect"
+                                        },
                                         fontSize = 11.sp,
-                                        color = if (isFriend) Color(0xFF4ADE80) else LatentColors.Text3,
+                                        color = when {
+                                            isFriend -> Color(0xFF4ADE80)
+                                            incomingReq != null -> LatentColors.Accent
+                                            else -> LatentColors.Text3
+                                        },
                                     )
                                 }
-                                if (isFriend && existingFriend != null) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = LatentColors.Control,
-                                        modifier = Modifier
-                                            .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.4f), CircleShape)
-                                            .clickable { removeFriendTarget = existingFriend },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                when {
+                                    isFriend && existingFriend != null -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = LatentColors.Control,
+                                            modifier = Modifier
+                                                .border(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.4f), CircleShape)
+                                                .clickable { removeFriendTarget = existingFriend },
                                         ) {
-                                            Icon(Icons.Rounded.PersonRemove, contentDescription = null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(14.dp))
-                                            Text("Remove", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFF6B6B))
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.PersonRemove, contentDescription = null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(14.dp))
+                                                Text("Remove", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFF6B6B))
+                                            }
                                         }
                                     }
-                                } else {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = LatentColors.Accent,
-                                        modifier = Modifier.clickable(enabled = connectingTarget == null) {
-                                            connectByInput(hit.handle, hit.uid)
-                                        },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    incomingReq != null -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = LatentColors.Accent,
+                                            modifier = Modifier.clickable(enabled = connectingTarget == null) {
+                                                connectingTarget = hit.uid
+                                                viewModel.acceptFriendRequest(incomingReq) { res ->
+                                                    connectingTarget = null
+                                                    res.onSuccess { msg ->
+                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(context, err.message ?: "Could not accept", Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            },
                                         ) {
-                                            if (connectingTarget == hit.uid) {
-                                                CircularProgressIndicator(
-                                                    color = LatentColors.OnAccent,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(13.dp),
-                                                )
-                                            } else {
-                                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = LatentColors.OnAccent, modifier = Modifier.size(14.dp))
-                                                Text("Connect", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LatentColors.OnAccent)
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (connectingTarget == hit.uid) {
+                                                    CircularProgressIndicator(
+                                                        color = LatentColors.OnAccent,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = LatentColors.OnAccent, modifier = Modifier.size(14.dp))
+                                                    Text("Accept", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LatentColors.OnAccent)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    sentReq != null -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = LatentColors.Control,
+                                            modifier = Modifier
+                                                .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                                .clickable { viewModel.cancelSentFriendRequest(sentReq) },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = LatentColors.Text2, modifier = Modifier.size(14.dp))
+                                                Text("Requested", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LatentColors.Text2)
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = LatentColors.Accent,
+                                            modifier = Modifier.clickable(enabled = connectingTarget == null) {
+                                                connectByInput(hit.handle, hit.uid)
+                                            },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (connectingTarget == hit.uid) {
+                                                    CircularProgressIndicator(
+                                                        color = LatentColors.OnAccent,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = LatentColors.OnAccent, modifier = Modifier.size(14.dp))
+                                                    Text("Request", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LatentColors.OnAccent)
+                                                }
                                             }
                                         }
                                     }

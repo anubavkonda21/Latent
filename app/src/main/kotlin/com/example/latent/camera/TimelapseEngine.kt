@@ -9,10 +9,12 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import android.util.Base64
 import androidx.camera.core.ImageProxy
 import com.example.latent.model.FocusSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.PI
@@ -113,6 +115,56 @@ class TimelapseCaptureBuffer(private val sessionDir: File) {
 
 object TimelapseRenderer {
 
+    private const val SHARED_FRAME_WIDTH = 240
+    private const val SHARED_FRAME_HEIGHT = 426
+    private const val MAX_SHARED_FRAMES = 14
+    private const val MAX_SHARED_TOTAL_CHARS = 550_000
+
+    /** Compresses up to [maxFrames] keyframes from local files into Base64 JPEGs safe for Firestore (< 1 MB doc). */
+    suspend fun encodeSharedFrames(
+        session: FocusSession,
+        maxFrames: Int = MAX_SHARED_FRAMES,
+        width: Int = SHARED_FRAME_WIDTH,
+        height: Int = SHARED_FRAME_HEIGHT,
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (session.sharedFrames.isNotEmpty() && session.framePaths.isEmpty()) {
+            return@withContext session.sharedFrames
+        }
+        val existing = session.framePaths.map(::File).filter { it.exists() }
+        if (existing.isEmpty()) return@withContext emptyList()
+
+        val startIdx = (session.trimStartFrac * existing.lastIndex).toInt().coerceIn(0, existing.lastIndex)
+        val endIdx = (session.trimEndFrac * existing.lastIndex).toInt().coerceIn(startIdx, existing.lastIndex)
+        val trimmed = existing.subList(startIdx, endIdx + 1)
+        val step = (trimmed.size.toFloat() / maxFrames).coerceAtLeast(1f)
+
+        val encoded = mutableListOf<String>()
+        var totalChars = 0
+        var idx = 0f
+        while (idx < trimmed.size && encoded.size < maxFrames) {
+            runCatching {
+                val bmp = BitmapFactory.decodeFile(trimmed[idx.toInt()].absolutePath) ?: return@runCatching
+                val scaled = if (bmp.width == width && bmp.height == height) {
+                    bmp
+                } else {
+                    Bitmap.createScaledBitmap(bmp, width, height, true).also {
+                        if (it !== bmp) bmp.recycle()
+                    }
+                }
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+                scaled.recycle()
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                if (totalChars + b64.length <= MAX_SHARED_TOTAL_CHARS) {
+                    encoded.add(b64)
+                    totalChars += b64.length
+                }
+            }
+            idx += step
+        }
+        encoded
+    }
+
     suspend fun loadSessionBitmaps(
         session: FocusSession,
         targetCount: Int = 24,
@@ -135,6 +187,24 @@ object TimelapseRenderer {
                 idx += step
             }
             if (sampled.isNotEmpty()) return@withContext sampled
+        }
+
+        // Decode cloud-synced timelapse frames for shared Friends / Study Group sessions
+        if (session.sharedFrames.isNotEmpty()) {
+            val decoded = session.sharedFrames.mapNotNull { b64 ->
+                runCatching {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@mapNotNull null
+                    if (bmp.width == width && bmp.height == height) {
+                        bmp
+                    } else {
+                        Bitmap.createScaledBitmap(bmp, width, height, true).also {
+                            if (it !== bmp) bmp.recycle()
+                        }
+                    }
+                }.getOrNull()
+            }
+            if (decoded.isNotEmpty()) return@withContext decoded
         }
 
         // Fallback: generate rich atmospheric desk/study timelapse sequence for Camera-Off or seeded sessions

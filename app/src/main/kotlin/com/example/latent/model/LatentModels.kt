@@ -76,6 +76,7 @@ data class FocusSession(
     val visibility: SessionVisibility = SessionVisibility.GROUP,
     val isCameraOn: Boolean = true,
     val framePaths: List<String> = emptyList(),
+    val sharedFrames: List<String> = emptyList(),
     val syntheticSceneSeed: Int = 0,
     val stickerStyle: StickerStyle = StickerStyle.CLASSIC,
     val timerOverlayStyle: TimerOverlayStyle = TimerOverlayStyle.NONE,
@@ -102,6 +103,17 @@ data class FocusSession(
 data class UserSearchHit(
     val uid: String = "",
     val handle: String = "",
+)
+
+@Serializable
+data class FriendRequest(
+    val fromUid: String = "",
+    val fromHandle: String = "",
+    val fromAvatarColorHex: Long = 0xFFE8C95F,
+    val toUid: String = "",
+    val toHandle: String = "",
+    val viaCode: String = "",
+    val createdAtMillis: Long = 0L,
 )
 
 @Serializable

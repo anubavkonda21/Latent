@@ -10,6 +10,7 @@ import com.example.latent.blocker.AppBlockerManager
 import com.example.latent.camera.TimelapseCaptureBuffer
 import com.example.latent.model.FocusSession
 import com.example.latent.model.FocusTag
+import com.example.latent.model.FriendRequest
 import com.example.latent.model.PomodoroPhase
 import com.example.latent.model.StatsTimeframe
 import com.example.latent.model.StickerStyle
@@ -74,6 +75,8 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     val feedSessions = repository.feedSessions
     val liveFriends = repository.liveFriends
     val activeNudge = repository.activeNudge
+    val incomingFriendRequests = repository.incomingFriendRequests
+    val sentFriendRequests = repository.sentFriendRequests
 
     private val _isSigningIn = MutableStateFlow(false)
     val isSigningIn: StateFlow<Boolean> = _isSigningIn.asStateFlow()
@@ -253,6 +256,21 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             val res = repository.addFriendByInput(rawInput)
             onComplete(res)
         }
+    }
+
+    fun acceptFriendRequest(req: FriendRequest, onComplete: (Result<String>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = repository.acceptFriendRequest(req)
+            onComplete(res)
+        }
+    }
+
+    fun declineFriendRequest(req: FriendRequest) {
+        repository.declineFriendRequest(req)
+    }
+
+    fun cancelSentFriendRequest(req: FriendRequest) {
+        repository.cancelSentFriendRequest(req)
     }
 
     suspend fun searchHandles(query: String) = repository.searchHandlesPrefix(query)
