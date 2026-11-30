@@ -27,6 +27,7 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/widget_compete_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
@@ -46,9 +47,9 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="center_vertical"
-        android:maxLines="2"
         android:ellipsize="end"
+        android:gravity="center_vertical"
+        android:maxLines="3"
         android:text="Join or create a study group in Latent to race friends this week."
         android:textColor="#A8A198"
         android:textSize="12sp"
@@ -177,6 +178,88 @@
 
             <TextView
                 android:id="@+id/widget_compete_hrs3"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="0.0h"
+                android:textColor="#A8A198"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_compete_row4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingVertical="2dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/widget_compete_rank4"
+                android:layout_width="24dp"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="#4"
+                android:textColor="#8E877E"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_compete_name4"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@friend"
+                android:textColor="#D5CFC6"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/widget_compete_hrs4"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="0.0h"
+                android:textColor="#A8A198"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_compete_row5"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingVertical="2dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/widget_compete_rank5"
+                android:layout_width="24dp"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="#5"
+                android:textColor="#8E877E"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_compete_name5"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@friend"
+                android:textColor="#D5CFC6"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/widget_compete_hrs5"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:maxLines="1"

@@ -1339,7 +1339,7 @@ class LatentRepository(private val context: Context) {
         val activeGroup = st.groups.find { it.id == st.activeGroupId } ?: st.groups.firstOrNull()
         val leaderboardTop = activeGroup?.members
             ?.sortedByDescending { it.totalHours }
-            ?.take(3)
+            ?.take(5)
             ?.map {
                 WidgetLeaderRow(
                     handle = it.handle,
