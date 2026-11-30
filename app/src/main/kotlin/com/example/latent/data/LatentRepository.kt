@@ -279,12 +279,15 @@ class LatentRepository(private val context: Context) {
         caption: String,
     ) {
         val previous = _state.value.sessions.find { it.id == sessionId }
+        val existingFeed = _feedSessions.value.find { it.id == sessionId }
         updateAndPersist { st ->
             val fallbackGid = st.activeGroupId.takeIf { it.isNotBlank() } ?: st.groupIds.firstOrNull()
             st.copy(
                 sessions = st.sessions.map { s ->
                     if (s.id == sessionId) {
                         val nextGroupId = if (visibility == SessionVisibility.GROUP) (s.groupId ?: fallbackGid) else null
+                        val preservedKudosUids = existingFeed?.kudosUids?.takeIf { it.isNotEmpty() } ?: s.kudosUids
+                        val preservedComments = existingFeed?.comments?.takeIf { it.isNotEmpty() } ?: s.comments
                         s.copy(
                             stickerStyle = stickerStyle,
                             timerOverlayStyle = timerOverlayStyle,
@@ -294,36 +297,72 @@ class LatentRepository(private val context: Context) {
                             visibility = visibility,
                             caption = caption,
                             groupId = nextGroupId,
+                            kudosUids = preservedKudosUids,
+                            kudosCount = preservedKudosUids.size,
+                            hasUserKudos = existingFeed?.hasUserKudos ?: s.hasUserKudos,
+                            comments = preservedComments,
                         )
                     } else s
                 }
             )
         }
+        val updated = _state.value.sessions.find { it.id == sessionId }
         if (visibility != SessionVisibility.GROUP) {
             previous?.groupId?.let { prevGid ->
                 feedByGroup[prevGid] = feedByGroup[prevGid]?.filterNot { it.id == sessionId } ?: emptyList()
+            }
+        } else if (updated != null && updated.groupId != null) {
+            val gid = updated.groupId
+            val currentList = feedByGroup[gid].orEmpty()
+            if (currentList.any { it.id == sessionId }) {
+                feedByGroup[gid] = currentList.map { f ->
+                    if (f.id == sessionId) {
+                        f.copy(
+                            stickerStyle = stickerStyle,
+                            timerOverlayStyle = timerOverlayStyle,
+                            trimStartFrac = trimStartFrac,
+                            trimEndFrac = trimEndFrac,
+                            playbackSpeed = playbackSpeed,
+                            caption = caption,
+                        )
+                    } else f
+                }
             }
         }
         rebuildCombinedFeed()
 
         val uid = activeUid ?: return
-        val updated = _state.value.sessions.find { it.id == sessionId } ?: return
+        val finalUpdated = updated ?: return
         scope.launch {
             try {
                 db.collection("users").document(uid)
                     .collection("sessions").document(sessionId)
-                    .set(sessionToFirestoreMap(updated, uid), SetOptions.merge())
+                    .set(sessionToFirestoreMap(finalUpdated, uid), SetOptions.merge())
 
-                val gid = updated.groupId ?: previous?.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
+                val gid = finalUpdated.groupId ?: previous?.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
                 if (gid != null) {
+                    val feedRef = db.collection("groups").document(gid)
+                        .collection("feed").document(sessionId)
                     if (visibility == SessionVisibility.GROUP) {
-                        db.collection("groups").document(gid)
-                            .collection("feed").document(sessionId)
-                            .set(sessionToGroupFeedMap(updated, uid), SetOptions.merge())
+                        val existingSnap = runCatching { feedRef.get().await() }.getOrNull()
+                        if (existingSnap != null && existingSnap.exists()) {
+                            // Update only visual/caption fields so likes (kudosUids) & comments stay untouched
+                            feedRef.update(
+                                mapOf(
+                                    "userHandle" to finalUpdated.userHandle.take(40),
+                                    "avatarColorHex" to finalUpdated.avatarColorHex,
+                                    "tag" to finalUpdated.tag.take(40),
+                                    "tagColorHex" to finalUpdated.tagColorHex,
+                                    "stickerStyle" to finalUpdated.stickerStyle.name,
+                                    "timerOverlayStyle" to finalUpdated.timerOverlayStyle.name,
+                                    "caption" to finalUpdated.caption.take(500),
+                                )
+                            )
+                        } else {
+                            feedRef.set(sessionToGroupFeedMap(finalUpdated, uid))
+                        }
                     } else {
-                        db.collection("groups").document(gid)
-                            .collection("feed").document(sessionId)
-                            .delete()
+                        feedRef.delete()
                     }
                 }
             } catch (_: Exception) {
@@ -414,9 +453,21 @@ class LatentRepository(private val context: Context) {
                 }
             )
         }
+        val gid = session.groupId
+        if (gid != null) {
+            feedByGroup[gid] = feedByGroup[gid].orEmpty().map { f ->
+                if (f.id == session.id) {
+                    f.copy(
+                        kudosUids = nextUids,
+                        hasUserKudos = !currentlyLiked,
+                        kudosCount = nextUids.size,
+                    )
+                } else f
+            }
+        }
         rebuildCombinedFeed()
 
-        val gid = session.groupId ?: return
+        if (gid == null) return
         db.collection("groups").document(gid)
             .collection("feed").document(session.id)
             .update("kudosUids", nextUids)
@@ -443,9 +494,15 @@ class LatentRepository(private val context: Context) {
                 }
             )
         }
+        val gid = session.groupId
+        if (gid != null) {
+            feedByGroup[gid] = feedByGroup[gid].orEmpty().map { f ->
+                if (f.id == session.id) f.copy(comments = nextComments) else f
+            }
+        }
         rebuildCombinedFeed()
 
-        val gid = session.groupId ?: return
+        if (gid == null) return
         val commentsPayload = nextComments.map {
             mapOf(
                 "id" to it.id,
@@ -1039,7 +1096,26 @@ class LatentRepository(private val context: Context) {
                             groupId = gid,
                         )
                     }
-                    feedByGroup[gid] = posts
+                    feedByGroup[gid] = posts.filterNot { pendingDeleteIds.contains(it.id) }
+                    val feedById = feedByGroup[gid].orEmpty().associateBy { it.id }
+                    if (feedById.isNotEmpty()) {
+                        updateAndPersist { st ->
+                            st.copy(
+                                sessions = st.sessions.map { s ->
+                                    val f = feedById[s.id]
+                                    if (f != null) {
+                                        s.copy(
+                                            kudosUids = f.kudosUids,
+                                            kudosCount = f.kudosCount,
+                                            hasUserKudos = f.hasUserKudos,
+                                            comments = f.comments,
+                                            groupId = gid,
+                                        )
+                                    } else s
+                                }
+                            )
+                        }
+                    }
                     rebuildCombinedFeed()
                 }
 
@@ -1055,7 +1131,16 @@ class LatentRepository(private val context: Context) {
         val localById = localShared.associateBy { it.id }
         groupShared.forEach { g ->
             val local = localById[g.id]
-            mergedById[g.id] = if (local != null) g.copy(framePaths = local.framePaths) else g
+            mergedById[g.id] = if (local != null) {
+                g.copy(
+                    framePaths = local.framePaths,
+                    trimStartFrac = local.trimStartFrac,
+                    trimEndFrac = local.trimEndFrac,
+                    playbackSpeed = local.playbackSpeed,
+                    isCameraOn = local.isCameraOn,
+                    syntheticSceneSeed = local.syntheticSceneSeed,
+                )
+            } else g
         }
         localShared.forEach { l ->
             if (!mergedById.containsKey(l.id)) mergedById[l.id] = l

@@ -23,9 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -279,7 +279,7 @@ private fun FeedSessionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(9f / 12.5f)
-                    .clickable { onOpenStudio() },
+                    .clickable(enabled = isOwned) { onOpenStudio() },
             )
 
             if (session.caption.isNotBlank()) {
@@ -376,21 +376,20 @@ private fun FeedSessionCard(
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                }
-
-                IconButton(
-                    onClick = onOpenStudio,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(LatentColors.Control),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.IosShare,
-                        contentDescription = "Edit and share",
-                        tint = LatentColors.Paper,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    IconButton(
+                        onClick = onOpenStudio,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(LatentColors.Control),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit and share",
+                            tint = LatentColors.Paper,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
