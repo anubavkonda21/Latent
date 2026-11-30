@@ -27,8 +27,20 @@ service cloud.firestore {
     //   - blockedApps: list (optional, <= 100 items)
     //   - groupIds: list (optional, <= 50 items)
     //   - streakWeeks: int (optional, 0..1000)
+    //   - fullName: string | null (optional, <= 80 chars)
+    //   - dateOfBirth: string | null (optional, <= 20 chars)
+    //   - acceptedTerms: bool (optional)
+    //   - acceptedTermsAtMillis: int (optional, >= 0)
+    //   - onboardingCompleted: bool (optional)
     //   - createdAtMillis: int (optional, immutable if set, >= 0)
     //   - updatedAtMillis: int (optional, >= 0)
+    //
+    // Collection: handles/{handle}
+    // Document ID: handle (lowercase alphanumeric, dots, underscores, 3..24 chars)
+    // Fields:
+    //   - handle: string (required, immutable, matches ^[a-z0-9._]{3,24}$, must equal {handle})
+    //   - ownerUid: string (required, immutable, 1..128 chars, must equal request.auth.uid on create)
+    //   - createdAtMillis: int (required, immutable, >= 0)
     //
     // Subcollection: users/{uid}/sessions/{sessionId}
     // Document ID: sessionId
@@ -190,7 +202,9 @@ service cloud.firestore {
           'goalMinutes', 'pomodoroFocusMinutes', 'pomodoroBreakMinutes',
           'autoDimEnabled', 'pauseOnAppSwitch', 'appBlockerEnabled',
           'selectedTagName', 'selectedVisibility', 'tags', 'blockedApps',
-          'groupIds', 'streakWeeks', 'createdAtMillis', 'updatedAtMillis'
+          'groupIds', 'streakWeeks', 'fullName', 'dateOfBirth',
+          'acceptedTerms', 'acceptedTermsAtMillis', 'onboardingCompleted',
+          'createdAtMillis', 'updatedAtMillis'
         ]) &&
         hasRequiredFields(['uid', 'handle']) &&
         data.uid is string && data.uid == uid && data.uid.size() > 0 && data.uid.size() <= 128 &&
@@ -211,8 +225,26 @@ service cloud.firestore {
         (!('blockedApps' in data) || (data.blockedApps is list && data.blockedApps.size() <= 100)) &&
         (!('groupIds' in data) || (data.groupIds is list && data.groupIds.size() <= 50)) &&
         (!('streakWeeks' in data) || (data.streakWeeks is int && data.streakWeeks >= 0 && data.streakWeeks <= 1000)) &&
+        (!('fullName' in data) || data.fullName == null || (data.fullName is string && data.fullName.size() <= 80)) &&
+        (!('dateOfBirth' in data) || data.dateOfBirth == null || (data.dateOfBirth is string && data.dateOfBirth.size() <= 20)) &&
+        (!('acceptedTerms' in data) || data.acceptedTerms is bool) &&
+        (!('acceptedTermsAtMillis' in data) || (data.acceptedTermsAtMillis is int && data.acceptedTermsAtMillis >= 0)) &&
+        (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
         (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0)) &&
         (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0));
+    }
+
+    function isValidHandleClaim(data, handle) {
+      return hasOnlyAllowedFields(['handle', 'ownerUid', 'createdAtMillis']) &&
+        hasRequiredFields(['handle', 'ownerUid', 'createdAtMillis']) &&
+        data.handle is string &&
+        data.handle == handle &&
+        data.handle.matches('^[a-z0-9._]{3,24}$') &&
+        data.ownerUid is string &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+        data.createdAtMillis is int &&
+        data.createdAtMillis >= 0;
     }
 
     function isValidUserSession(data, uid) {
@@ -476,6 +508,17 @@ service cloud.firestore {
         allow delete: if isAuthenticated() &&
           resource.data.authorUid == request.auth.uid;
       }
+    }
+
+    // Atomic first-come, first-served unique handle reservation (no PII stored)
+    match /handles/{handle} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        isValidHandleClaim(request.resource.data, handle);
+      allow update: if false;
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid;
     }
 
     // Default deny everything else

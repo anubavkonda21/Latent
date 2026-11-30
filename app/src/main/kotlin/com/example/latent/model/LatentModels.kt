@@ -159,6 +159,11 @@ data class BlockedAppConfig(
 data class LatentPersistedState(
     val uid: String = "",
     val userHandle: String = "you",
+    val fullName: String = "",
+    val dateOfBirth: String = "",
+    val acceptedTerms: Boolean = false,
+    val acceptedTermsAtMillis: Long = 0L,
+    val onboardingCompleted: Boolean = false,
     val displayName: String = "",
     val email: String = "",
     val photoUrl: String = "",
@@ -190,6 +195,11 @@ data class LatentPersistedState(
         ): LatentPersistedState = LatentPersistedState(
             uid = uid,
             userHandle = handle,
+            fullName = displayName,
+            dateOfBirth = "",
+            acceptedTerms = false,
+            acceptedTermsAtMillis = 0L,
+            onboardingCompleted = false,
             displayName = displayName,
             email = email,
             photoUrl = photoUrl,

@@ -59,6 +59,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
 
     val currentUser = authManager.currentUser
     val persistedState = repository.state
+    val isCheckingOnboarding = repository.isCheckingOnboarding
     val feedSessions = repository.feedSessions
     val liveFriends = repository.liveFriends
     val activeNudge = repository.activeNudge

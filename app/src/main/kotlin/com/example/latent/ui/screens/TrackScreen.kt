@@ -26,11 +26,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
@@ -43,6 +45,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -227,6 +231,7 @@ fun TrackScreen(
         } else {
             item {
                 val filtered = if (historyTagFilter == "All") mySessions else mySessions.filter { it.tag == historyTagFilter }
+                var showEditHandleDialog by remember { mutableStateOf(false) }
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -246,13 +251,28 @@ fun TrackScreen(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "@${persisted.userHandle}",
-                                    fontFamily = InstrumentSans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 17.sp,
-                                    color = LatentColors.Paper,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.clickable { showEditHandleDialog = true },
+                                ) {
+                                    Text(
+                                        text = "@${persisted.userHandle}",
+                                        fontFamily = InstrumentSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 17.sp,
+                                        color = LatentColors.Paper,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit handle",
+                                        tint = LatentColors.Accent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = "${mySessions.size} SESSIONS · ${Formatters.formatHoursMinutes(totalUserMinutes).uppercase()}",
@@ -260,6 +280,7 @@ fun TrackScreen(
                                     color = LatentColors.Text3,
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Surface(
                                 shape = CircleShape,
                                 color = LatentColors.Control,
@@ -283,6 +304,16 @@ fun TrackScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (showEditHandleDialog) {
+                        EditUniqueHandleDialog(
+                            currentHandle = persisted.userHandle,
+                            normalizeHandle = { viewModel.repository.normalizeHandle(it) },
+                            onGenerateRandom = { viewModel.repository.generateUniqueHandle() },
+                            onClaimHandle = { viewModel.repository.claimUniqueHandle(it) },
+                            onDismiss = { showEditHandleDialog = false },
+                        )
                     }
 
                     val usedTags = listOf("All") + mySessions.map { it.tag }.distinct()
@@ -1133,4 +1164,127 @@ private fun HistoryVideoViewerDialog(
             }
         }
     }
+}
+
+@Composable
+private fun EditUniqueHandleDialog(
+    currentHandle: String,
+    normalizeHandle: (String) -> String,
+    onGenerateRandom: suspend () -> String,
+    onClaimHandle: suspend (String) -> Result<String>,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf(currentHandle) }
+    var isGenerating by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LatentColors.Surface,
+        titleContentColor = LatentColors.Paper,
+        textContentColor = LatentColors.Text2,
+        title = {
+            Text(
+                text = "Your unique handle",
+                fontFamily = GambarinoSerif,
+                fontSize = 22.sp,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Handles are unique and claimed first-come, first-served.",
+                    fontSize = 13.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = normalizeHandle(it)
+                            errorMsg = null
+                        },
+                        prefix = { Text("@", color = LatentColors.Accent) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = LatentColors.Accent,
+                            unfocusedBorderColor = LatentColors.BorderStrong,
+                            focusedTextColor = LatentColors.Paper,
+                            unfocusedTextColor = LatentColors.Paper,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LatentColors.Control)
+                            .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isGenerating) {
+                                isGenerating = true
+                                errorMsg = null
+                                scope.launch {
+                                    draft = onGenerateRandom()
+                                    isGenerating = false
+                                }
+                            },
+                    ) {
+                        if (isGenerating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = LatentColors.Accent,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Casino,
+                                contentDescription = "Generate random handle",
+                                tint = LatentColors.Accent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg ?: "",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFF6B6B),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isSaving && draft.length >= 3,
+                onClick = {
+                    isSaving = true
+                    errorMsg = null
+                    scope.launch {
+                        val res = onClaimHandle(draft)
+                        isSaving = false
+                        res.onSuccess { onDismiss() }
+                            .onFailure { err -> errorMsg = err.message ?: "Handle unavailable" }
+                    }
+                },
+            ) {
+                Text(
+                    text = if (isSaving) "Saving..." else "Claim handle",
+                    color = LatentColors.Accent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = LatentColors.Paper)
+            }
+        },
+    )
 }

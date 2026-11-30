@@ -78,6 +78,9 @@ class LatentRepository(private val context: Context) {
     private val _activeNudge = MutableStateFlow<NudgeNotification?>(null)
     val activeNudge: StateFlow<NudgeNotification?> = _activeNudge.asStateFlow()
 
+    private val _isCheckingOnboarding = MutableStateFlow(false)
+    val isCheckingOnboarding: StateFlow<Boolean> = _isCheckingOnboarding.asStateFlow()
+
     fun bindUser(user: FirebaseUser?) {
         val nextUid = user?.uid
         if (nextUid == activeUid && nextUid != null) return
@@ -93,6 +96,7 @@ class LatentRepository(private val context: Context) {
 
         if (user == null) {
             _state.value = LatentPersistedState()
+            _isCheckingOnboarding.value = false
             WidgetSnapshotStore.save(context, WidgetSnapshot(isSignedIn = false))
             LatentWidgetUpdater.refreshAll(context)
             return
@@ -105,7 +109,8 @@ class LatentRepository(private val context: Context) {
         val photoUrl = user.photoUrl?.toString().orEmpty()
 
         // 1. Load user's isolated local cache (or start with a clean blank canvas)
-        val localCached = loadLocalUserState(uid) ?: LatentPersistedState.blankForUser(
+        val cachedOrNull = loadLocalUserState(uid)
+        val localCached = cachedOrNull ?: LatentPersistedState.blankForUser(
             uid = uid,
             handle = defaultHandle,
             displayName = displayName,
@@ -116,9 +121,11 @@ class LatentRepository(private val context: Context) {
         persistLocalState(uid, localCached)
         rebuildCombinedFeed()
 
+        _isCheckingOnboarding.value = !localCached.onboardingCompleted
         // 2. Ensure remote Firestore user doc exists and start real-time listeners
         scope.launch {
             ensureUserDocumentExists(user, localCached)
+            _isCheckingOnboarding.value = false
         }
         startUserListeners(uid)
     }
@@ -740,6 +747,166 @@ class LatentRepository(private val context: Context) {
         syncUserSettingsToCloud()
     }
 
+    fun normalizeHandle(raw: String): String =
+        raw.trim()
+            .lowercase(Locale.US)
+            .removePrefix("@")
+            .replace(Regex("[^a-z0-9._]"), "")
+            .take(24)
+
+    /** Check whether a handle is unclaimed or already owned by the current user. */
+    suspend fun isHandleAvailable(rawHandle: String): Boolean {
+        val clean = normalizeHandle(rawHandle)
+        if (clean.length < 3) return false
+        val uid = activeUid
+        return runCatching {
+            val snap = db.collection("handles").document(clean).get().await()
+            !snap.exists() || snap.getString("ownerUid") == uid
+        }.getOrDefault(false)
+    }
+
+    /** Generate a unique, focus-themed handle that is not yet claimed in Firestore. */
+    suspend fun generateUniqueHandle(): String {
+        val adjectives = listOf(
+            "locked", "steady", "golden", "midnight", "focused",
+            "silent", "deep", "amber", "calm", "sharp", "lunar", "solar",
+        )
+        val nouns = listOf(
+            "scholar", "owl", "coder", "monk", "fox", "spark",
+            "builder", "mind", "wolf", "zen", "pilot", "sage",
+        )
+        val uid = activeUid
+        repeat(8) { attempt ->
+            val adj = adjectives.random()
+            val noun = nouns.random()
+            val num = (10..999).random()
+            val candidate = if (attempt < 4) "${adj}_${noun}$num" else "${adj}_${noun}_${(1000..9999).random()}"
+            val clean = normalizeHandle(candidate)
+            if (clean.length >= 3) {
+                val snap = runCatching { db.collection("handles").document(clean).get().await() }.getOrNull()
+                if (snap == null || !snap.exists() || snap.getString("ownerUid") == uid) {
+                    return clean
+                }
+            }
+        }
+        return "user_${UUID.randomUUID().toString().take(6)}"
+    }
+
+    /** Atomically reserve a handle on a first-come, first-served basis in Firestore `handles/{handle}`. */
+    suspend fun claimUniqueHandle(rawHandle: String): Result<String> {
+        val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val clean = normalizeHandle(rawHandle)
+        if (clean.length < 3) {
+            return Result.failure(IllegalArgumentException("Handle must be at least 3 characters (letters, numbers, . or _)."))
+        }
+
+        val currentHandle = normalizeHandle(_state.value.userHandle)
+        return runCatching {
+            db.runTransaction { tx ->
+                val newRef = db.collection("handles").document(clean)
+                val newSnap = tx.get(newRef)
+                if (newSnap.exists()) {
+                    val owner = newSnap.getString("ownerUid")
+                    if (owner != uid) {
+                        throw IllegalStateException("@$clean is already taken. Try another or generate one.")
+                    }
+                }
+
+                if (currentHandle.isNotBlank() && currentHandle != clean && currentHandle.length >= 3) {
+                    val oldRef = db.collection("handles").document(currentHandle)
+                    val oldSnap = tx.get(oldRef)
+                    if (oldSnap.exists() && oldSnap.getString("ownerUid") == uid) {
+                        tx.delete(oldRef)
+                    }
+                }
+
+                if (!newSnap.exists()) {
+                    tx.set(
+                        newRef,
+                        mapOf(
+                            "handle" to clean,
+                            "ownerUid" to uid,
+                            "createdAtMillis" to System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                val userRef = db.collection("users").document(uid)
+                tx.set(
+                    userRef,
+                    mapOf(
+                        "handle" to clean,
+                        "updatedAtMillis" to System.currentTimeMillis(),
+                    ),
+                    SetOptions.merge(),
+                )
+            }.await()
+
+            updateAndPersist { it.copy(userHandle = clean) }
+            if (_state.value.groupIds.isNotEmpty()) {
+                syncMyGroupMemberStats(uid)
+            }
+            clean
+        }
+    }
+
+    /** Complete first-time onboarding: claim unique handle atomically and store Name, DOB & Terms consent. */
+    suspend fun completeOnboarding(
+        fullName: String,
+        dateOfBirth: String,
+        rawHandle: String,
+        acceptedTerms: Boolean,
+    ): Result<String> {
+        val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanName = fullName.trim().take(80)
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Please enter your name."))
+        }
+        val cleanDob = dateOfBirth.trim().take(20)
+        if (cleanDob.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please select your date of birth."))
+        }
+        if (!acceptedTerms) {
+            return Result.failure(IllegalArgumentException("Please agree to the Terms & Conditions to continue."))
+        }
+
+        val handleResult = claimUniqueHandle(rawHandle)
+        val claimedHandle = handleResult.getOrElse { return Result.failure(it) }
+        val now = System.currentTimeMillis()
+
+        return runCatching {
+            db.collection("users").document(uid)
+                .set(
+                    mapOf(
+                        "uid" to uid,
+                        "handle" to claimedHandle,
+                        "fullName" to cleanName,
+                        "displayName" to cleanName,
+                        "dateOfBirth" to cleanDob,
+                        "acceptedTerms" to true,
+                        "acceptedTermsAtMillis" to now,
+                        "onboardingCompleted" to true,
+                        "updatedAtMillis" to now,
+                    ),
+                    SetOptions.merge(),
+                )
+                .await()
+
+            updateAndPersist {
+                it.copy(
+                    userHandle = claimedHandle,
+                    fullName = cleanName,
+                    displayName = cleanName,
+                    dateOfBirth = cleanDob,
+                    acceptedTerms = true,
+                    acceptedTermsAtMillis = now,
+                    onboardingCompleted = true,
+                )
+            }
+            claimedHandle
+        }
+    }
+
     fun updateSettings(
         userHandle: String? = null,
         goalMinutes: Int? = null,
@@ -845,6 +1012,11 @@ class LatentRepository(private val context: Context) {
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists()) return@addSnapshotListener
                 val handle = snap.getString("handle")
+                val fullName = snap.getString("fullName")
+                val dob = snap.getString("dateOfBirth")
+                val acceptedTerms = snap.getBoolean("acceptedTerms")
+                val acceptedTermsAt = snap.getLong("acceptedTermsAtMillis")
+                val onboardingDone = snap.getBoolean("onboardingCompleted")
                 val goal = snap.getLong("goalMinutes")?.toInt()
                 val pomFocus = snap.getLong("pomodoroFocusMinutes")?.toInt()
                 val pomBreak = snap.getLong("pomodoroBreakMinutes")?.toInt()
@@ -874,6 +1046,12 @@ class LatentRepository(private val context: Context) {
                 updateAndPersist { st ->
                     st.copy(
                         userHandle = handle ?: st.userHandle,
+                        fullName = fullName ?: st.fullName,
+                        displayName = if (!fullName.isNullOrBlank()) fullName else st.displayName,
+                        dateOfBirth = dob ?: st.dateOfBirth,
+                        acceptedTerms = acceptedTerms ?: st.acceptedTerms,
+                        acceptedTermsAtMillis = acceptedTermsAt ?: st.acceptedTermsAtMillis,
+                        onboardingCompleted = onboardingDone ?: st.onboardingCompleted,
                         goalMinutes = goal ?: st.goalMinutes,
                         pomodoroFocusMinutes = pomFocus ?: st.pomodoroFocusMinutes,
                         pomodoroBreakMinutes = pomBreak ?: st.pomodoroBreakMinutes,
@@ -1160,6 +1338,23 @@ class LatentRepository(private val context: Context) {
             val snap = ref.get().await()
             if (!snap.exists()) {
                 ref.set(userStateToFirestoreMap(initial)).await()
+            } else {
+                val onboardingDone = snap.getBoolean("onboardingCompleted") ?: false
+                val fullName = snap.getString("fullName").orEmpty()
+                val dob = snap.getString("dateOfBirth").orEmpty()
+                val accepted = snap.getBoolean("acceptedTerms") ?: false
+                val acceptedAt = snap.getLong("acceptedTermsAtMillis") ?: 0L
+                val handle = snap.getString("handle")
+                updateAndPersist { st ->
+                    st.copy(
+                        userHandle = handle ?: st.userHandle,
+                        fullName = if (fullName.isNotBlank()) fullName else st.fullName,
+                        dateOfBirth = if (dob.isNotBlank()) dob else st.dateOfBirth,
+                        acceptedTerms = accepted || st.acceptedTerms,
+                        acceptedTermsAtMillis = if (acceptedAt > 0L) acceptedAt else st.acceptedTermsAtMillis,
+                        onboardingCompleted = onboardingDone || st.onboardingCompleted,
+                    )
+                }
             }
         } catch (_: Exception) {
         }
@@ -1231,6 +1426,11 @@ class LatentRepository(private val context: Context) {
     private fun userStateToFirestoreMap(st: LatentPersistedState): Map<String, Any?> = mapOf(
         "uid" to st.uid,
         "handle" to st.userHandle.take(40).ifBlank { "user" },
+        "fullName" to st.fullName.take(80),
+        "dateOfBirth" to st.dateOfBirth.take(20),
+        "acceptedTerms" to st.acceptedTerms,
+        "acceptedTermsAtMillis" to st.acceptedTermsAtMillis,
+        "onboardingCompleted" to st.onboardingCompleted,
         "displayName" to st.displayName.take(80),
         "email" to st.email,
         "photoUrl" to st.photoUrl,

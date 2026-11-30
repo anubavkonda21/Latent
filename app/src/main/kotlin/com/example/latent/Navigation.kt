@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -46,6 +47,7 @@ import com.example.latent.ui.screens.CompeteScreen
 import com.example.latent.ui.screens.EditShareStudioScreen
 import com.example.latent.ui.screens.FeedScreen
 import com.example.latent.ui.screens.LoginScreen
+import com.example.latent.ui.screens.OnboardingScreen
 import com.example.latent.ui.screens.RecordScreen
 import com.example.latent.ui.screens.SettingsAndBlockerScreen
 import com.example.latent.ui.screens.TrackScreen
@@ -65,6 +67,8 @@ fun MainNavigation(
     viewModel: LatentViewModel = viewModel(),
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val persistedState by viewModel.persistedState.collectAsStateWithLifecycle()
+    val isCheckingOnboarding by viewModel.isCheckingOnboarding.collectAsStateWithLifecycle()
     val isSigningIn by viewModel.isSigningIn.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
 
@@ -74,6 +78,22 @@ fun MainNavigation(
             errorMessage = authError,
             onSignInClick = { activityCtx -> viewModel.signInWithGoogle(activityCtx) },
         )
+        return
+    }
+
+    if (!persistedState.onboardingCompleted) {
+        if (isCheckingOnboarding) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LatentColors.Bg),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = LatentColors.Accent)
+            }
+        } else {
+            OnboardingScreen(viewModel = viewModel)
+        }
         return
     }
 
