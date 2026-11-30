@@ -88,8 +88,20 @@ data class FocusSession(
     val comments: List<SessionComment> = emptyList(),
     val caption: String = "",
     val groupId: String? = null,
+    val sharedWithFriends: Boolean = (visibility == SessionVisibility.FRIENDS),
+    val sharedGroupIds: List<String> = emptyList(),
     val isEditLocked: Boolean = false,
     val createdAtMillis: Long = startedAtMillis,
+) {
+    fun sharesWithFriends(): Boolean = sharedWithFriends || visibility == SessionVisibility.FRIENDS
+    fun effectiveGroupIds(): List<String> = (sharedGroupIds + listOfNotNull(groupId)).distinct()
+    fun sharesWithGroups(): Boolean = effectiveGroupIds().isNotEmpty() || visibility == SessionVisibility.GROUP
+}
+
+@Serializable
+data class UserSearchHit(
+    val uid: String = "",
+    val handle: String = "",
 )
 
 @Serializable
@@ -149,6 +161,19 @@ data class NudgeNotification(
 )
 
 @Serializable
+data class FriendProfile(
+    val uid: String = "",
+    val handle: String = "",
+    val avatarColorHex: Long = 0xFFE8C95F,
+    val addedByCode: String = "",
+    val addedAtMillis: Long = 0L,
+    val streakWeeks: Int = 0,
+    val isLive: Boolean = false,
+    val liveTag: String? = null,
+    val liveStartedAtMillis: Long? = null,
+)
+
+@Serializable
 data class BlockedAppConfig(
     val packageName: String,
     val appName: String,
@@ -159,6 +184,7 @@ data class BlockedAppConfig(
 data class LatentPersistedState(
     val uid: String = "",
     val userHandle: String = "you",
+    val referralCode: String = "",
     val fullName: String = "",
     val dateOfBirth: String = "",
     val acceptedTerms: Boolean = false,
@@ -178,6 +204,7 @@ data class LatentPersistedState(
     val selectedVisibility: SessionVisibility = SessionVisibility.GROUP,
     val tags: List<FocusTag> = defaultTags(),
     val sessions: List<FocusSession> = emptyList(),
+    val friends: List<FriendProfile> = emptyList(),
     val groups: List<StudyGroup> = emptyList(),
     val activeGroupId: String = "",
     val groupIds: List<String> = emptyList(),
@@ -195,6 +222,7 @@ data class LatentPersistedState(
         ): LatentPersistedState = LatentPersistedState(
             uid = uid,
             userHandle = handle,
+            referralCode = "",
             fullName = displayName,
             dateOfBirth = "",
             acceptedTerms = false,
@@ -204,6 +232,7 @@ data class LatentPersistedState(
             email = email,
             photoUrl = photoUrl,
             sessions = emptyList(),
+            friends = emptyList(),
             groups = emptyList(),
             activeGroupId = "",
             groupIds = emptyList(),

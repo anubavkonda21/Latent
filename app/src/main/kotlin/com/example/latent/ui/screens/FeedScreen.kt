@@ -27,8 +27,12 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.latent.model.FocusSession
 import com.example.latent.model.SessionVisibility
 import com.example.latent.ui.LatentViewModel
+import com.example.latent.ui.components.AddFriendSheet
 import com.example.latent.ui.components.TimelapsePlaybackSurface
 import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.GambarinoSerif
@@ -64,6 +69,7 @@ import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
 import com.example.latent.util.Formatters
+import com.example.latent.util.ReferralLinks
 
 private enum class FeedFilter(val label: String) {
     ALL("All"),
@@ -78,17 +84,19 @@ fun FeedScreen(
 ) {
     val allFeed by viewModel.feedSessions.collectAsStateWithLifecycle()
     val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val currentUserUid = persisted.uid
     var filter by remember { mutableStateOf(FeedFilter.ALL) }
     var commentsTarget by remember { mutableStateOf<FocusSession?>(null) }
     var deleteTarget by remember { mutableStateOf<FocusSession?>(null) }
+    var showAddFriendSheet by remember { mutableStateOf(false) }
 
     val visibleSessions = remember(allFeed, filter) {
         allFeed.filter {
             when (filter) {
-                FeedFilter.ALL -> it.visibility != SessionVisibility.PRIVATE
-                FeedFilter.GROUP -> it.visibility == SessionVisibility.GROUP
-                FeedFilter.FRIENDS -> it.visibility == SessionVisibility.FRIENDS
+                FeedFilter.ALL -> it.visibility != SessionVisibility.PRIVATE || it.sharesWithFriends() || it.sharesWithGroups()
+                FeedFilter.GROUP -> it.sharesWithGroups()
+                FeedFilter.FRIENDS -> it.sharesWithFriends()
             }
         }
     }
@@ -102,13 +110,64 @@ fun FeedScreen(
     ) {
         item {
             Column {
-                Text("WITNESSED EFFORT", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Home feed",
-                    style = LatentText.DisplaySerif,
-                    color = LatentColors.Paper,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("WITNESSED EFFORT", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Home feed",
+                            style = LatentText.DisplaySerif,
+                            color = LatentColors.Paper,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = LatentColors.Control,
+                            modifier = Modifier
+                                .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                .clickable(enabled = persisted.referralCode.isNotBlank()) {
+                                    ReferralLinks.shareInviteLink(context, persisted.userHandle, persisted.referralCode)
+                                },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.IosShare,
+                                contentDescription = "Share invite link",
+                                tint = LatentColors.Paper,
+                                modifier = Modifier.padding(9.dp).size(17.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = LatentColors.Accent,
+                            modifier = Modifier.clickable { showAddFriendSheet = true },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    tint = LatentColors.OnAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Add friend",
+                                    fontFamily = InstrumentSans,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = LatentColors.OnAccent,
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FeedFilter.entries.forEach { item ->
@@ -155,11 +214,46 @@ fun FeedScreen(
                             color = LatentColors.Paper,
                         )
                         Text(
-                            text = "Complete a focus session with Friends or Study group visibility, or join a group in Compete to see teammates' timelapses.",
+                            text = "Complete a focus session with Friends or Study group visibility, add friends with a referral code, or join a group in Compete.",
                             fontSize = 14.sp,
                             color = LatentColors.Text2,
                             textAlign = TextAlign.Center,
                         )
+                        if (filter == FeedFilter.FRIENDS || persisted.friends.isEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { showAddFriendSheet = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = LatentColors.Accent,
+                                        contentColor = LatentColors.OnAccent,
+                                    ),
+                                    shape = CircleShape,
+                                ) {
+                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Make friends", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = LatentColors.Control,
+                                    modifier = Modifier
+                                        .border(1.dp, LatentColors.BorderStrong, CircleShape)
+                                        .clickable(enabled = persisted.referralCode.isNotBlank()) {
+                                            ReferralLinks.shareInviteLink(context, persisted.userHandle, persisted.referralCode)
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.IosShare, contentDescription = null, tint = LatentColors.Accent, modifier = Modifier.size(15.dp))
+                                        Text("Share link", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = LatentColors.Paper)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -176,6 +270,15 @@ fun FeedScreen(
         }
 
         item { Spacer(Modifier.height(12.dp)) }
+    }
+
+    if (showAddFriendSheet) {
+        AddFriendSheet(
+            userHandle = persisted.userHandle,
+            referralCode = persisted.referralCode,
+            viewModel = viewModel,
+            onDismiss = { showAddFriendSheet = false },
+        )
     }
 
     commentsTarget?.let { target ->

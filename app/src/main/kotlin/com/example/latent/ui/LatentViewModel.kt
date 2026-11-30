@@ -17,6 +17,7 @@ import com.example.latent.model.TimerMode
 import com.example.latent.model.TimerOverlayStyle
 import com.example.latent.model.SessionVisibility
 import com.example.latent.util.Formatters
+import com.example.latent.util.TimerAlertManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +50,15 @@ data class RecorderUiState(
     val capturedFramesCount: Int = 0,
     val activeSessionStartedAt: Long = 0L,
     val activeSessionId: String = "",
-)
+) {
+    val isPomodoroBreak: Boolean
+        get() = timerMode == TimerMode.POMODORO &&
+            phase == RecordingPhase.RECORDING &&
+            pomodoroPhase == PomodoroPhase.BREAK
+
+    val isCameraCaptureAllowed: Boolean
+        get() = isCameraOn && phase == RecordingPhase.RECORDING && !isPomodoroBreak
+}
 
 class LatentViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -137,6 +146,15 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             onComplete(res)
         }
     }
+
+    fun addFriendByInput(rawInput: String, onComplete: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.addFriendByInput(rawInput)
+            onComplete(res)
+        }
+    }
+
+    suspend fun searchHandles(query: String) = repository.searchHandlesPrefix(query)
 
     fun getCaptureBuffer(): TimelapseCaptureBuffer? = captureBuffer
 
@@ -228,8 +246,9 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resumeRecording() {
-        if (_recorder.value.phase != RecordingPhase.PAUSED) return
-        if (!_recorder.value.isCameraOn) return
+        val snap = _recorder.value
+        if (snap.phase != RecordingPhase.PAUSED) return
+        if (!snap.isCameraOn) return
         idleDimSeconds = 0
         _recorder.update {
             it.copy(
@@ -239,11 +258,37 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val st = persistedState.value
-        repository.setLiveRecordingStatus(
-            true,
-            st.selectedTagName,
-            System.currentTimeMillis() - _recorder.value.elapsedSeconds * 1000L,
-        )
+        val inBreak = snap.timerMode == TimerMode.POMODORO && snap.pomodoroPhase == PomodoroPhase.BREAK
+        if (!inBreak) {
+            repository.setLiveRecordingStatus(
+                true,
+                st.selectedTagName,
+                System.currentTimeMillis() - snap.elapsedSeconds * 1000L,
+            )
+        }
+    }
+
+    fun skipPomodoroBreak() {
+        val snap = _recorder.value
+        if (!snap.isPomodoroBreak) return
+        val st = persistedState.value
+        val nextRound = snap.pomodoroRound + 1
+        idleDimSeconds = 0
+        _recorder.update {
+            it.copy(
+                phaseElapsedSeconds = 0,
+                pomodoroPhase = PomodoroPhase.FOCUS,
+                pomodoroRound = nextRound,
+                isDimmed = false,
+            )
+        }
+        if (snap.isCameraOn) {
+            repository.setLiveRecordingStatus(
+                true,
+                st.selectedTagName,
+                System.currentTimeMillis() - snap.elapsedSeconds * 1000L,
+            )
+        }
     }
 
     fun finishRecording(): FocusSession? {
@@ -312,7 +357,8 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         val pm = ctx.getSystemService(PowerManager::class.java)
         val screenInteractive = pm?.isInteractive ?: true
 
-        if (!screenInteractive && !snap.isCameraOn) {
+        val isInBreak = snap.timerMode == TimerMode.POMODORO && snap.pomodoroPhase == PomodoroPhase.BREAK
+        if (!screenInteractive && (!snap.isCameraOn || isInBreak)) {
             return
         }
 
@@ -343,6 +389,8 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         trimEndFrac: Float,
         playbackSpeed: Float,
         visibility: SessionVisibility,
+        sharedWithFriends: Boolean = (visibility == SessionVisibility.FRIENDS),
+        sharedGroupIds: List<String> = emptyList(),
         caption: String,
         lockAfterSave: Boolean = false,
     ) {
@@ -354,6 +402,8 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
             trimEndFrac = trimEndFrac,
             playbackSpeed = playbackSpeed,
             visibility = visibility,
+            sharedWithFriends = sharedWithFriends,
+            sharedGroupIds = sharedGroupIds,
             caption = caption,
             lockAfterSave = lockAfterSave,
         )
@@ -390,14 +440,38 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                             if (nextPhaseElapsed >= limit) {
                                 val nextPomodoroPhase = if (isFocus) PomodoroPhase.BREAK else PomodoroPhase.FOCUS
                                 val nextRound = if (!isFocus) snap.pomodoroRound + 1 else snap.pomodoroRound
+                                idleDimSeconds = 0
                                 _recorder.update {
                                     it.copy(
                                         elapsedSeconds = nextTotalElapsed,
                                         phaseElapsedSeconds = 0,
                                         pomodoroPhase = nextPomodoroPhase,
                                         pomodoroRound = nextRound,
-                                        isDimmed = if (shouldAutoDim) true else it.isDimmed,
+                                        isDimmed = false,
                                     )
+                                }
+                                val appCtx = getApplication<Application>()
+                                if (isFocus) {
+                                    TimerAlertManager.notifyPomodoroBreakStarting(
+                                        context = appCtx,
+                                        finishedRound = snap.pomodoroRound,
+                                        breakMinutes = st.pomodoroBreakMinutes,
+                                    )
+                                    repository.setLiveRecordingStatus(false, null, null)
+                                } else {
+                                    TimerAlertManager.notifyPomodoroBreakFinished(
+                                        context = appCtx,
+                                        nextRound = nextRound,
+                                        focusMinutes = st.pomodoroFocusMinutes,
+                                        breakMinutes = st.pomodoroBreakMinutes,
+                                    )
+                                    if (snap.isCameraOn) {
+                                        repository.setLiveRecordingStatus(
+                                            true,
+                                            st.selectedTagName,
+                                            System.currentTimeMillis() - nextTotalElapsed * 1000L,
+                                        )
+                                    }
                                 }
                             } else {
                                 _recorder.update {
@@ -411,7 +485,11 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             val nextElapsed = snap.elapsedSeconds + 1
                             if (snap.timerMode == TimerMode.TIMER && nextElapsed >= snap.goalSeconds) {
-                                _recorder.update { it.copy(elapsedSeconds = nextElapsed) }
+                                _recorder.update { it.copy(elapsedSeconds = nextElapsed, isDimmed = false) }
+                                TimerAlertManager.notifyTimerFinished(
+                                    context = getApplication<Application>(),
+                                    goalMinutes = st.goalMinutes,
+                                )
                                 finishRecording()
                                 break
                             } else {

@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.latent.camera.TimelapseRenderer
 import com.example.latent.camera.VideoExporter
 import com.example.latent.model.FocusSession
@@ -101,6 +104,7 @@ private enum class StudioTrayTab(val label: String) {
     SPEED("Speed"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditShareStudioScreen(
     session: FocusSession,
@@ -109,6 +113,7 @@ fun EditShareStudioScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val persisted by viewModel.persistedState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var stickerStyle by remember(session.id) { mutableStateOf(session.stickerStyle) }
@@ -116,7 +121,27 @@ fun EditShareStudioScreen(
     var trimStart by remember(session.id) { mutableFloatStateOf(session.trimStartFrac) }
     var trimEnd by remember(session.id) { mutableFloatStateOf(session.trimEndFrac) }
     var speed by remember(session.id) { mutableFloatStateOf(session.playbackSpeed) }
-    var visibility by remember(session.id) { mutableStateOf(session.visibility) }
+    var selectedVisibilities by remember(session.id) {
+        mutableStateOf(
+            buildSet {
+                if (session.sharesWithFriends()) add(SessionVisibility.FRIENDS)
+                if (session.sharesWithGroups()) add(SessionVisibility.GROUP)
+                if (isEmpty()) add(SessionVisibility.PRIVATE)
+            }
+        )
+    }
+    var selectedGroupIds by remember(session.id) {
+        mutableStateOf(
+            session.effectiveGroupIds()
+                .ifEmpty {
+                    listOfNotNull(
+                        persisted.activeGroupId.takeIf { it.isNotBlank() }
+                            ?: persisted.groups.firstOrNull()?.id
+                    )
+                }
+                .toSet()
+        )
+    }
     var caption by remember(session.id) { mutableStateOf(session.caption) }
     var isPlaying by remember { mutableStateOf(true) }
     var playbackProgress by remember { mutableFloatStateOf(0f) }
@@ -131,6 +156,23 @@ fun EditShareStudioScreen(
 
     fun persistEdits(lockAfterSave: Boolean = false) {
         if (isLocked) return
+        val shareFriends = SessionVisibility.FRIENDS in selectedVisibilities
+        val shareGroup = SessionVisibility.GROUP in selectedVisibilities
+        val primaryVis = when {
+            shareGroup -> SessionVisibility.GROUP
+            shareFriends -> SessionVisibility.FRIENDS
+            else -> SessionVisibility.PRIVATE
+        }
+        val groupIdsToShare = if (shareGroup) {
+            selectedGroupIds.ifEmpty {
+                listOfNotNull(
+                    persisted.activeGroupId.takeIf { it.isNotBlank() }
+                        ?: persisted.groups.firstOrNull()?.id
+                ).toSet()
+            }.toList()
+        } else {
+            emptyList()
+        }
         viewModel.saveStudioEdits(
             sessionId = session.id,
             stickerStyle = stickerStyle,
@@ -138,7 +180,9 @@ fun EditShareStudioScreen(
             trimStartFrac = trimStart,
             trimEndFrac = trimEnd,
             playbackSpeed = speed,
-            visibility = visibility,
+            visibility = primaryVis,
+            sharedWithFriends = shareFriends,
+            sharedGroupIds = groupIdsToShare,
             caption = caption,
             lockAfterSave = lockAfterSave,
         )
@@ -612,31 +656,112 @@ fun EditShareStudioScreen(
 
                 Spacer(Modifier.height(10.dp))
 
+                Text(
+                    text = "UPLOAD TO (SELECT ONE OR MORE)",
+                    style = LatentText.MonoLabel,
+                    color = LatentColors.Text3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SessionVisibility.entries.forEach { vis ->
-                        val active = visibility == vis
+                        val active = vis in selectedVisibilities
                         Surface(
                             shape = CircleShape,
                             color = if (active) LatentColors.Paper else LatentColors.Surface,
                             modifier = Modifier
                                 .weight(1f)
                                 .border(1.dp, if (active) LatentColors.Paper else LatentColors.Border, CircleShape)
-                                .clickable { visibility = vis },
+                                .clickable {
+                                    selectedVisibilities = if (vis == SessionVisibility.PRIVATE) {
+                                        setOf(SessionVisibility.PRIVATE)
+                                    } else {
+                                        val next = (selectedVisibilities - SessionVisibility.PRIVATE).toMutableSet()
+                                        if (vis in next) next.remove(vis) else next.add(vis)
+                                        if (next.isEmpty()) setOf(SessionVisibility.PRIVATE) else next
+                                    }
+                                    if (SessionVisibility.GROUP in selectedVisibilities && selectedGroupIds.isEmpty() && persisted.groups.isNotEmpty()) {
+                                        selectedGroupIds = setOf(
+                                            persisted.activeGroupId.takeIf { it.isNotBlank() }
+                                                ?: persisted.groups.first().id
+                                        )
+                                    }
+                                },
                         ) {
-                            Text(
-                                text = vis.label,
-                                fontFamily = InstrumentSans,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                color = if (active) LatentColors.Bg else LatentColors.Text2,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (active && vis != SessionVisibility.PRIVATE) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = LatentColors.Bg,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = vis.label,
+                                    fontFamily = InstrumentSans,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = if (active) LatentColors.Bg else LatentColors.Text2,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                }
+
+                if (SessionVisibility.GROUP in selectedVisibilities && persisted.groups.size > 1) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        persisted.groups.forEach { grp ->
+                            val picked = grp.id in selectedGroupIds
+                            Surface(
+                                shape = CircleShape,
+                                color = if (picked) LatentColors.Accent.copy(alpha = 0.18f) else LatentColors.Control,
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        if (picked) LatentColors.Accent else LatentColors.Border,
+                                        CircleShape,
+                                    )
+                                    .clickable {
+                                        val next = selectedGroupIds.toMutableSet()
+                                        if (picked && next.size > 1) next.remove(grp.id) else next.add(grp.id)
+                                        selectedGroupIds = next
+                                    },
+                            ) {
+                                Text(
+                                    text = if (picked) "✓ ${grp.name}" else grp.name,
+                                    fontFamily = InstrumentSans,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    color = if (picked) LatentColors.Accent else LatentColors.Text2,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (SessionVisibility.GROUP in selectedVisibilities && persisted.groups.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Tip: Join or create a study group in Compete to post to group feeds.",
+                        fontSize = 11.sp,
+                        color = LatentColors.Text3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             } else if (caption.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))

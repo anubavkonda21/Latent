@@ -1,5 +1,9 @@
 package com.example.latent
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +21,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,9 +47,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.latent.model.TimerMode
 import com.example.latent.ui.LatentViewModel
 import com.example.latent.ui.RecordingPhase
 import com.example.latent.ui.screens.CompeteScreen
+import com.example.latent.ui.screens.ConnectScreen
 import com.example.latent.ui.screens.EditShareStudioScreen
 import com.example.latent.ui.screens.FeedScreen
 import com.example.latent.ui.screens.LoginScreen
@@ -59,11 +67,14 @@ private enum class LatentTab(val label: String, val icon: ImageVector) {
     COMPETE("Compete", Icons.Rounded.EmojiEvents),
     FEED("Feed", Icons.Rounded.Home),
     TRACK("Track", Icons.Rounded.BarChart),
+    CONNECT("Connect", Icons.Rounded.People),
 }
 
 @Composable
 fun MainNavigation(
     requestedTab: Int = 0,
+    incomingReferralInput: String? = null,
+    onConsumeReferralInput: () -> Unit = {},
     viewModel: LatentViewModel = viewModel(),
 ) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
@@ -104,17 +115,76 @@ fun MainNavigation(
         selectedTab = requestedTab.coerceIn(0, LatentTab.entries.lastIndex)
     }
     var showSettings by remember(currentUser?.uid) { mutableStateOf(false) }
+    val appContext = LocalContext.current
+
+    LaunchedEffect(incomingReferralInput, persistedState.onboardingCompleted, currentUser?.uid) {
+        val codeOrHandle = incomingReferralInput?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (currentUser != null && persistedState.onboardingCompleted) {
+            onConsumeReferralInput()
+            selectedTab = LatentTab.CONNECT.ordinal
+            viewModel.addFriendByInput(codeOrHandle) { res ->
+                res.onFailure { err ->
+                    android.widget.Toast.makeText(
+                        appContext,
+                        err.message ?: "Could not add friend",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
 
     val recorder by viewModel.recorder.collectAsStateWithLifecycle()
     val studioSession by viewModel.studioSession.collectAsStateWithLifecycle()
 
-    // Keep screen awake during camera timelapse recording so Android doesn't sleep and stop CameraX
+    // Keep screen awake during camera timelapse / timed recording so Android doesn't sleep and interrupt CameraX or timers
     val view = LocalView.current
-    val keepScreenAwake = recorder.phase == RecordingPhase.RECORDING && recorder.isCameraOn
+    val context = LocalContext.current
+    val keepScreenAwake = recorder.phase == RecordingPhase.RECORDING &&
+        (recorder.isCameraOn || recorder.timerMode != TimerMode.STOPWATCH)
     DisposableEffect(view, keepScreenAwake) {
         view.keepScreenOn = keepScreenAwake
         onDispose {
             view.keepScreenOn = false
+        }
+    }
+
+    // Real hardware display dimming while recording on the Record tab (keeps preview visible, lowers backlight)
+    val isHardwareDimmed =
+        selectedTab == 0 &&
+            !showSettings &&
+            studioSession == null &&
+            recorder.isDimmed &&
+            recorder.phase == RecordingPhase.RECORDING
+
+    LaunchedEffect(selectedTab, showSettings, studioSession != null) {
+        if ((selectedTab != 0 || showSettings || studioSession != null) && recorder.isDimmed) {
+            viewModel.wakeFromDim()
+        }
+    }
+
+    val hostWindow = remember(context) { context.findActivity()?.window }
+    DisposableEffect(hostWindow, isHardwareDimmed) {
+        if (hostWindow != null) {
+            val targetBrightness = if (isHardwareDimmed) {
+                0.01f
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            if (hostWindow.attributes.screenBrightness != targetBrightness) {
+                hostWindow.attributes = hostWindow.attributes.apply {
+                    screenBrightness = targetBrightness
+                }
+            }
+        }
+        onDispose {
+            if (hostWindow != null &&
+                hostWindow.attributes.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            ) {
+                hostWindow.attributes = hostWindow.attributes.apply {
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
         }
     }
 
@@ -151,50 +221,48 @@ fun MainNavigation(
                         viewModel = viewModel,
                         onOpenSettings = { showSettings = true },
                     )
+                    LatentTab.CONNECT -> ConnectScreen(viewModel = viewModel)
                 }
             }
 
-            // Hide bottom bar when dimmed OLED overlay is active
-            if (!(recorder.isDimmed && recorder.phase == RecordingPhase.RECORDING)) {
-                HorizontalDivider(color = LatentColors.Border, thickness = 1.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(LatentColors.Bg)
-                        .navigationBarsPadding()
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LatentTab.entries.forEachIndexed { idx, tab ->
-                        val active = selectedTab == idx
-                        val tint = when {
-                            active && tab == LatentTab.RECORD && recorder.phase == RecordingPhase.RECORDING -> LatentColors.Recording
-                            active -> LatentColors.Accent
-                            else -> LatentColors.Text3
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { selectedTab = idx }
-                                .padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp),
-                            )
-                            Text(
-                                text = tab.label,
-                                fontFamily = InstrumentSans,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 11.sp,
-                                color = if (active) LatentColors.Paper else LatentColors.Text3,
-                            )
-                        }
+            HorizontalDivider(color = LatentColors.Border, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LatentColors.Bg)
+                    .navigationBarsPadding()
+                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LatentTab.entries.forEachIndexed { idx, tab ->
+                    val active = selectedTab == idx
+                    val tint = when {
+                        active && tab == LatentTab.RECORD && recorder.phase == RecordingPhase.RECORDING -> LatentColors.Recording
+                        active -> LatentColors.Accent
+                        else -> LatentColors.Text3
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { selectedTab = idx }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        Text(
+                            text = tab.label,
+                            fontFamily = InstrumentSans,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 11.sp,
+                            color = if (active) LatentColors.Paper else LatentColors.Text3,
+                        )
                     }
                 }
             }
@@ -215,4 +283,10 @@ fun MainNavigation(
             )
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

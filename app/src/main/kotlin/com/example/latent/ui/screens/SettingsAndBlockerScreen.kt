@@ -1,5 +1,6 @@
 package com.example.latent.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,9 +23,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -45,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.latent.ui.LatentViewModel
+import com.example.latent.ui.components.ReferralShareRow
 import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
@@ -185,6 +193,104 @@ fun SettingsAndBlockerScreen(
             }
         }
 
+        // Referral Code & Friend Connect Card
+        item {
+            var friendCodeInput by remember { mutableStateOf("") }
+            var friendCodeStatus by remember { mutableStateOf<String?>(null) }
+            var friendCodeIsError by remember { mutableStateOf(false) }
+            var isConnecting by remember { mutableStateOf(false) }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = LatentColors.Surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(22.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("REFERRAL CODE & FRIENDS", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                    ReferralShareRow(
+                        userHandle = persisted.userHandle,
+                        referralCode = persisted.referralCode,
+                    )
+                    Text(
+                        text = "Enter a friend's referral code",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = LatentColors.Paper,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = friendCodeInput,
+                            onValueChange = {
+                                friendCodeInput = it.uppercase()
+                                friendCodeStatus = null
+                            },
+                            placeholder = { Text("LAT-XXXXXX or @handle", color = LatentColors.Text3) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = LatentColors.Accent,
+                                unfocusedBorderColor = LatentColors.BorderStrong,
+                                focusedTextColor = LatentColors.Paper,
+                                unfocusedTextColor = LatentColors.Paper,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                if (isConnecting) return@Button
+                                isConnecting = true
+                                friendCodeStatus = null
+                                viewModel.addFriendByInput(friendCodeInput) { res ->
+                                    isConnecting = false
+                                    res.onSuccess { friendHandle ->
+                                        friendCodeInput = ""
+                                        friendCodeIsError = false
+                                        friendCodeStatus = "Connected with @$friendHandle!"
+                                        Toast.makeText(context, "Added @$friendHandle", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        friendCodeIsError = true
+                                        friendCodeStatus = err.message ?: "Invalid referral code."
+                                    }
+                                }
+                            },
+                            enabled = friendCodeInput.isNotBlank() && !isConnecting,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LatentColors.Accent,
+                                contentColor = LatentColors.OnAccent,
+                            ),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                        ) {
+                            if (isConnecting) {
+                                CircularProgressIndicator(
+                                    color = LatentColors.OnAccent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.PersonAdd, contentDescription = "Connect", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    friendCodeStatus?.let { msg ->
+                        Text(
+                            text = msg,
+                            fontSize = 12.sp,
+                            color = if (friendCodeIsError) LatentColors.Recording else LatentColors.Accent,
+                        )
+                    }
+                }
+            }
+        }
+
         // Focus Rules Card
         item {
             Surface(
@@ -207,7 +313,7 @@ fun SettingsAndBlockerScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Automatic screen dimming", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = LatentColors.Paper)
-                            Text("Dims screen after 12s to save ~50% battery", fontSize = 12.sp, color = LatentColors.Text2)
+                            Text("Dims hardware screen brightness after 12s while recording", fontSize = 12.sp, color = LatentColors.Text2)
                         }
                         Switch(
                             checked = persisted.autoDimEnabled,

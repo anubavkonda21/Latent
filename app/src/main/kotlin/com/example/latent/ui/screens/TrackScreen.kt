@@ -73,6 +73,8 @@ import com.example.latent.model.StatsTimeframe
 import com.example.latent.model.StickerStyle
 import com.example.latent.model.TimerOverlayStyle
 import com.example.latent.ui.LatentViewModel
+import com.example.latent.ui.components.AddFriendSheet
+import com.example.latent.ui.components.ReferralShareRow
 import com.example.latent.ui.components.TimelapsePlaybackSurface
 import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.GambarinoSerif
@@ -100,6 +102,7 @@ fun TrackScreen(
 
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Numbers, 1 = History
     var historyTagFilter by remember { mutableStateOf("All") }
+    var showAddFriendSheet by remember { mutableStateOf(false) }
 
     val mySessions = persisted.sessions
     val totalUserMinutes = remember(mySessions) {
@@ -235,56 +238,65 @@ fun TrackScreen(
                             .fillMaxWidth()
                             .border(1.dp, LatentColors.Border, RoundedCornerShape(24.dp)),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            UserAvatarBadge(
-                                handle = persisted.userHandle,
-                                colorHex = persisted.userAvatarColorHex,
-                                size = 48.dp,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "@${persisted.userHandle}",
-                                    fontFamily = InstrumentSans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 17.sp,
-                                    color = LatentColors.Paper,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "${mySessions.size} SESSIONS · ${Formatters.formatHoursMinutes(totalUserMinutes).uppercase()}",
-                                    style = LatentText.MonoLabel,
-                                    color = LatentColors.Text3,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = LatentColors.Control,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.LocalFireDepartment,
-                                        contentDescription = null,
-                                        tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
-                                        modifier = Modifier.size(15.dp),
-                                    )
+                                UserAvatarBadge(
+                                    handle = persisted.userHandle,
+                                    colorHex = persisted.userAvatarColorHex,
+                                    size = 48.dp,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${streakWeeks}d",
-                                        style = LatentText.MonoLabel,
+                                        text = "@${persisted.userHandle}",
+                                        fontFamily = InstrumentSans,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 17.sp,
                                         color = LatentColors.Paper,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "${mySessions.size} SESSIONS · ${persisted.friends.size} FRIENDS · ${Formatters.formatHoursMinutes(totalUserMinutes).uppercase()}",
+                                        style = LatentText.MonoLabel,
+                                        color = LatentColors.Text3,
                                     )
                                 }
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = LatentColors.Control,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalFireDepartment,
+                                            contentDescription = null,
+                                            tint = if (streakWeeks > 0) LatentColors.Accent else LatentColors.Text3,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "${streakWeeks}d",
+                                            style = LatentText.MonoLabel,
+                                            color = LatentColors.Paper,
+                                        )
+                                    }
+                                }
                             }
+                            ReferralShareRow(
+                                userHandle = persisted.userHandle,
+                                referralCode = persisted.referralCode,
+                                onAddFriendClick = { showAddFriendSheet = true },
+                            )
                         }
                     }
 
@@ -367,6 +379,15 @@ fun TrackScreen(
         }
 
         item { Spacer(Modifier.height(12.dp)) }
+    }
+
+    if (showAddFriendSheet) {
+        AddFriendSheet(
+            userHandle = persisted.userHandle,
+            referralCode = persisted.referralCode,
+            viewModel = viewModel,
+            onDismiss = { showAddFriendSheet = false },
+        )
     }
 }
 

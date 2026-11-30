@@ -6,6 +6,7 @@ import com.example.latent.model.CompetitorMember
 import com.example.latent.model.FocusSession
 import com.example.latent.model.FocusTag
 import com.example.latent.model.FriendLiveStatus
+import com.example.latent.model.FriendProfile
 import com.example.latent.model.LatentPersistedState
 import com.example.latent.model.NudgeNotification
 import com.example.latent.model.SessionComment
@@ -14,9 +15,11 @@ import com.example.latent.model.StickerStyle
 import com.example.latent.model.StudyGroup
 import com.example.latent.model.TagHourSlice
 import com.example.latent.model.TimerOverlayStyle
+import com.example.latent.model.UserSearchHit
 import com.example.latent.model.defaultBlockedApps
 import com.example.latent.model.defaultTags
 import com.example.latent.util.Formatters
+import com.example.latent.util.ReferralLinks
 import com.example.latent.widget.LatentWidgetUpdater
 import com.example.latent.widget.WidgetLeaderRow
 import com.example.latent.widget.WidgetSnapshot
@@ -61,10 +64,14 @@ class LatentRepository(private val context: Context) {
     private var userDocReg: ListenerRegistration? = null
     private var sessionsReg: ListenerRegistration? = null
     private var nudgesReg: ListenerRegistration? = null
+    private var friendsReg: ListenerRegistration? = null
     private val groupRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
+    private val friendDetailRegs = mutableMapOf<String, MutableList<ListenerRegistration>>()
     private val feedByGroup = mutableMapOf<String, List<FocusSession>>()
+    private val feedByFriend = mutableMapOf<String, List<FocusSession>>()
     private val pendingDeleteIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val pendingUploadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile private var referralGenerationInFlightForUid: String? = null
 
     private val _state = MutableStateFlow(LatentPersistedState())
     val state: StateFlow<LatentPersistedState> = _state.asStateFlow()
@@ -88,8 +95,10 @@ class LatentRepository(private val context: Context) {
         clearListeners()
         activeUid = nextUid
         feedByGroup.clear()
+        feedByFriend.clear()
         pendingDeleteIds.clear()
         pendingUploadIds.clear()
+        referralGenerationInFlightForUid = null
         _feedSessions.value = emptyList()
         _liveFriends.value = emptyList()
         _activeNudge.value = null
@@ -137,11 +146,24 @@ class LatentRepository(private val context: Context) {
 
     fun tickLiveFriends() {
         val groups = _state.value.groups
+        val directFriends = _state.value.friends
         val now = System.currentTimeMillis()
-        val liveList = groups
+        val liveFromFriends = directFriends
+            .filter { it.isLive && it.liveStartedAtMillis != null }
+            .map { f ->
+                val elapsed = ((now - (f.liveStartedAtMillis ?: now)) / 1000L).toInt().coerceAtLeast(0)
+                FriendLiveStatus(
+                    uid = f.uid,
+                    handle = f.handle,
+                    avatarColorHex = f.avatarColorHex,
+                    tag = f.liveTag ?: "Focus",
+                    elapsedSeconds = elapsed,
+                    isCameraOn = true,
+                )
+            }
+        val liveFromGroups = groups
             .flatMap { it.members }
             .filter { !it.isCurrentUser && it.isLive && it.liveStartedAtMillis != null }
-            .distinctBy { it.uid }
             .map { m ->
                 val elapsed = ((now - (m.liveStartedAtMillis ?: now)) / 1000L).toInt().coerceAtLeast(0)
                 FriendLiveStatus(
@@ -153,19 +175,20 @@ class LatentRepository(private val context: Context) {
                     isCameraOn = true,
                 )
             }
-        _liveFriends.value = liveList
+        _liveFriends.value = (liveFromFriends + liveFromGroups).distinctBy { it.uid }
     }
 
     fun setLiveRecordingStatus(isLive: Boolean, tag: String?, startedAtMillis: Long?) {
         val uid = activeUid ?: return
-        val groupIds = _state.value.groupIds
+        val st = _state.value
+        val groupIds = st.groupIds
         groupIds.forEach { gid ->
             db.collection("groups").document(gid)
                 .collection("members").document(uid)
                 .set(
                     mapOf(
                         "uid" to uid,
-                        "handle" to _state.value.userHandle,
+                        "handle" to st.userHandle,
                         "isLive" to isLive,
                         "liveTag" to tag,
                         "liveStartedAtMillis" to startedAtMillis,
@@ -173,6 +196,21 @@ class LatentRepository(private val context: Context) {
                     SetOptions.merge(),
                 )
         }
+        db.collection("users").document(uid)
+            .collection("presence").document("status")
+            .set(
+                mapOf(
+                    "uid" to uid,
+                    "handle" to st.userHandle.take(40).ifBlank { "user" },
+                    "avatarColorHex" to st.userAvatarColorHex,
+                    "isLive" to isLive,
+                    "liveTag" to tag,
+                    "liveStartedAtMillis" to startedAtMillis,
+                    "streakWeeks" to st.streakWeeks.coerceIn(0, 1000),
+                    "updatedAtMillis" to System.currentTimeMillis(),
+                ),
+                SetOptions.merge(),
+            )
     }
 
     fun dismissNudge() {
@@ -207,7 +245,7 @@ class LatentRepository(private val context: Context) {
         val uid = activeUid.orEmpty()
         val id = "usr-${UUID.randomUUID().toString().take(8)}"
         val current = _state.value
-        val activeGroupId = current.activeGroupId.takeIf { it.isNotBlank() }
+        val activeGroupId = current.activeGroupId.takeIf { it.isNotBlank() } ?: current.groupIds.firstOrNull()
 
         val session = FocusSession(
             id = id,
@@ -225,6 +263,8 @@ class LatentRepository(private val context: Context) {
             syntheticSceneSeed = (startedAtMillis % 6).toInt(),
             caption = caption,
             groupId = if (visibility == SessionVisibility.GROUP) activeGroupId else null,
+            sharedWithFriends = visibility == SessionVisibility.FRIENDS,
+            sharedGroupIds = if (visibility == SessionVisibility.GROUP && activeGroupId != null) listOf(activeGroupId) else emptyList(),
             createdAtMillis = System.currentTimeMillis(),
         )
 
@@ -259,12 +299,12 @@ class LatentRepository(private val context: Context) {
                     if (_state.value.groupIds.isNotEmpty()) {
                         syncMyGroupMemberStats(uid)
                     }
-                    if (visibility == SessionVisibility.GROUP && current.groupIds.isNotEmpty()) {
-                        val targetGroupId = activeGroupId ?: current.groupIds.first()
-                        db.collection("groups").document(targetGroupId)
-                            .collection("feed").document(session.id)
-                            .set(sessionToGroupFeedMap(session, uid))
-                    } else {
+                    syncPublishedDestinationsToCloud(
+                        session = session,
+                        uid = uid,
+                        previousGroupIds = emptyList(),
+                    )
+                    if (visibility == SessionVisibility.PRIVATE) {
                         setLiveRecordingStatus(false, null, null)
                     }
                 } catch (_: Exception) {
@@ -283,18 +323,27 @@ class LatentRepository(private val context: Context) {
         trimEndFrac: Float,
         playbackSpeed: Float,
         visibility: SessionVisibility,
+        sharedWithFriends: Boolean = (visibility == SessionVisibility.FRIENDS),
+        sharedGroupIds: List<String> = emptyList(),
         caption: String,
         lockAfterSave: Boolean = false,
     ) {
         val previous = _state.value.sessions.find { it.id == sessionId }
         if (previous?.isEditLocked == true) return
         val existingFeed = _feedSessions.value.find { it.id == sessionId }
+        val prevGroupIds = previous?.effectiveGroupIds().orEmpty()
+
+        var resolvedTargetGroupIds = emptyList<String>()
         updateAndPersist { st ->
             val fallbackGid = st.activeGroupId.takeIf { it.isNotBlank() } ?: st.groupIds.firstOrNull()
+            resolvedTargetGroupIds = if (visibility == SessionVisibility.GROUP || sharedGroupIds.isNotEmpty()) {
+                sharedGroupIds.ifEmpty { listOfNotNull(previous?.groupId ?: fallbackGid) }.distinct()
+            } else {
+                emptyList()
+            }
             st.copy(
                 sessions = st.sessions.map { s ->
                     if (s.id == sessionId) {
-                        val nextGroupId = if (visibility == SessionVisibility.GROUP) (s.groupId ?: fallbackGid) else null
                         val preservedKudosUids = existingFeed?.kudosUids?.takeIf { it.isNotEmpty() } ?: s.kudosUids
                         val preservedComments = existingFeed?.comments?.takeIf { it.isNotEmpty() } ?: s.comments
                         s.copy(
@@ -305,7 +354,9 @@ class LatentRepository(private val context: Context) {
                             playbackSpeed = playbackSpeed,
                             visibility = visibility,
                             caption = caption,
-                            groupId = nextGroupId,
+                            groupId = resolvedTargetGroupIds.firstOrNull(),
+                            sharedWithFriends = sharedWithFriends,
+                            sharedGroupIds = resolvedTargetGroupIds,
                             isEditLocked = lockAfterSave || s.isEditLocked,
                             kudosUids = preservedKudosUids,
                             kudosCount = preservedKudosUids.size,
@@ -317,26 +368,21 @@ class LatentRepository(private val context: Context) {
             )
         }
         val updated = _state.value.sessions.find { it.id == sessionId }
-        if (visibility != SessionVisibility.GROUP) {
-            previous?.groupId?.let { prevGid ->
-                feedByGroup[prevGid] = feedByGroup[prevGid]?.filterNot { it.id == sessionId } ?: emptyList()
-            }
-        } else if (updated != null && updated.groupId != null) {
-            val gid = updated.groupId
-            val currentList = feedByGroup[gid].orEmpty()
-            if (currentList.any { it.id == sessionId }) {
-                feedByGroup[gid] = currentList.map { f ->
-                    if (f.id == sessionId) {
-                        f.copy(
-                            stickerStyle = stickerStyle,
-                            timerOverlayStyle = timerOverlayStyle,
-                            trimStartFrac = trimStartFrac,
-                            trimEndFrac = trimEndFrac,
-                            playbackSpeed = playbackSpeed,
-                            caption = caption,
-                        )
-                    } else f
+        (prevGroupIds - resolvedTargetGroupIds.toSet()).forEach { removedGid ->
+            feedByGroup[removedGid] = feedByGroup[removedGid]?.filterNot { it.id == sessionId } ?: emptyList()
+        }
+        if (updated != null) {
+            resolvedTargetGroupIds.forEach { gid ->
+                val currentList = feedByGroup[gid].orEmpty()
+                if (currentList.any { it.id == sessionId }) {
+                    feedByGroup[gid] = currentList.map { f ->
+                        if (f.id == sessionId) updated.copy(groupId = gid) else f
+                    }
                 }
+            }
+            val uid = activeUid
+            if (uid != null && !sharedWithFriends) {
+                feedByFriend[uid] = feedByFriend[uid]?.filterNot { it.id == sessionId } ?: emptyList()
             }
         }
         rebuildCombinedFeed()
@@ -349,47 +395,86 @@ class LatentRepository(private val context: Context) {
                     .collection("sessions").document(sessionId)
                     .set(sessionToFirestoreMap(finalUpdated, uid), SetOptions.merge())
 
-                val gid = finalUpdated.groupId ?: previous?.groupId ?: _state.value.activeGroupId.takeIf { it.isNotBlank() }
-                if (gid != null) {
-                    val feedRef = db.collection("groups").document(gid)
-                        .collection("feed").document(sessionId)
-                    if (visibility == SessionVisibility.GROUP) {
-                        val existingSnap = runCatching { feedRef.get().await() }.getOrNull()
-                        if (existingSnap != null && existingSnap.exists()) {
-                            // Update only visual/caption fields so likes (kudosUids) & comments stay untouched
-                            feedRef.update(
-                                mapOf(
-                                    "userHandle" to finalUpdated.userHandle.take(40),
-                                    "avatarColorHex" to finalUpdated.avatarColorHex,
-                                    "tag" to finalUpdated.tag.take(40),
-                                    "tagColorHex" to finalUpdated.tagColorHex,
-                                    "stickerStyle" to finalUpdated.stickerStyle.name,
-                                    "timerOverlayStyle" to finalUpdated.timerOverlayStyle.name,
-                                    "caption" to finalUpdated.caption.take(500),
-                                )
-                            )
-                        } else {
-                            feedRef.set(sessionToGroupFeedMap(finalUpdated, uid))
-                        }
-                    } else {
-                        feedRef.delete()
-                    }
-                }
+                syncPublishedDestinationsToCloud(
+                    session = finalUpdated,
+                    uid = uid,
+                    previousGroupIds = prevGroupIds,
+                )
             } catch (_: Exception) {
             }
         }
     }
 
-    /** Delete a session owned by the current user from local state, Firestore user doc, and group feed. */
+    private suspend fun syncPublishedDestinationsToCloud(
+        session: FocusSession,
+        uid: String,
+        previousGroupIds: List<String>,
+    ) {
+        val targetGroupIds = session.effectiveGroupIds()
+        (previousGroupIds - targetGroupIds.toSet()).forEach { removedGid ->
+            runCatching {
+                db.collection("groups").document(removedGid)
+                    .collection("feed").document(session.id)
+                    .delete()
+                    .await()
+            }
+        }
+        targetGroupIds.forEach { gid ->
+            upsertFeedDoc(
+                feedRef = db.collection("groups").document(gid).collection("feed").document(session.id),
+                session = session,
+                uid = uid,
+            )
+        }
+
+        val friendFeedRef = db.collection("users").document(uid)
+            .collection("friend_feed").document(session.id)
+        if (session.sharesWithFriends()) {
+            upsertFeedDoc(feedRef = friendFeedRef, session = session, uid = uid)
+        } else {
+            runCatching { friendFeedRef.delete().await() }
+        }
+    }
+
+    private suspend fun upsertFeedDoc(
+        feedRef: com.google.firebase.firestore.DocumentReference,
+        session: FocusSession,
+        uid: String,
+    ) {
+        val existingSnap = runCatching { feedRef.get().await() }.getOrNull()
+        if (existingSnap != null && existingSnap.exists()) {
+            // Update visual/caption fields only so kudosUids & comments are preserved
+            runCatching {
+                feedRef.update(
+                    mapOf(
+                        "userHandle" to session.userHandle.take(40),
+                        "avatarColorHex" to session.avatarColorHex,
+                        "tag" to session.tag.take(40),
+                        "tagColorHex" to session.tagColorHex,
+                        "stickerStyle" to session.stickerStyle.name,
+                        "timerOverlayStyle" to session.timerOverlayStyle.name,
+                        "caption" to session.caption.take(500),
+                    )
+                ).await()
+            }
+        } else {
+            runCatching {
+                feedRef.set(sessionToGroupFeedMap(session, uid)).await()
+            }
+        }
+    }
+
+    /** Delete a session owned by the current user from local state, Firestore user doc, and all feeds. */
     fun deleteSession(session: FocusSession) {
         val uid = activeUid ?: return
         pendingDeleteIds.add(session.id)
         pendingUploadIds.remove(session.id)
 
-        // 1. Remove from local state & cached group feeds immediately
+        // 1. Remove from local state & cached group/friend feeds immediately
         feedByGroup.forEach { (gid, list) ->
             feedByGroup[gid] = list.filterNot { it.id == session.id }
         }
+        feedByFriend[uid] = feedByFriend[uid]?.filterNot { it.id == session.id } ?: emptyList()
         updateAndPersist { st ->
             val updatedSessions = st.sessions.filter { it.id != session.id }
             st.copy(
@@ -405,13 +490,11 @@ class LatentRepository(private val context: Context) {
                 session.framePaths.forEach { path ->
                     runCatching { File(path).delete() }
                 }
-                // Delete from user's sessions subcollection
                 db.collection("users").document(uid)
                     .collection("sessions").document(session.id)
                     .delete()
                     .await()
 
-                // Update streak on user doc
                 db.collection("users").document(uid)
                     .update(
                         mapOf(
@@ -420,16 +503,21 @@ class LatentRepository(private val context: Context) {
                         )
                     )
 
-                // Delete from group feed if it was shared to a group
-                val gid = session.groupId
-                if (!gid.isNullOrBlank()) {
-                    db.collection("groups").document(gid)
-                        .collection("feed").document(session.id)
+                session.effectiveGroupIds().forEach { gid ->
+                    runCatching {
+                        db.collection("groups").document(gid)
+                            .collection("feed").document(session.id)
+                            .delete()
+                            .await()
+                    }
+                }
+                runCatching {
+                    db.collection("users").document(uid)
+                        .collection("friend_feed").document(session.id)
                         .delete()
                         .await()
                 }
 
-                // Update group member stats
                 if (_state.value.groupIds.isNotEmpty()) {
                     syncMyGroupMemberStats(uid)
                 }
@@ -442,89 +530,141 @@ class LatentRepository(private val context: Context) {
 
     fun toggleKudos(session: FocusSession) {
         val uid = activeUid ?: return
-        val currentlyLiked = session.kudosUids.contains(uid) || session.hasUserKudos
-        val nextUids = if (currentlyLiked) {
-            session.kudosUids - uid
-        } else {
-            (session.kudosUids + uid).distinct()
-        }
+        val fresh = _feedSessions.value.find { it.id == session.id }
+            ?: _state.value.sessions.find { it.id == session.id }
+            ?: session
+        val currentlyLiked = fresh.kudosUids.contains(uid) || fresh.hasUserKudos
+        val nextUids = if (currentlyLiked) fresh.kudosUids - uid else (fresh.kudosUids + uid).distinct()
+        val kudosOp = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
 
-        // Update local copy if owned
-        updateAndPersist { st ->
-            st.copy(
-                sessions = st.sessions.map { s ->
-                    if (s.id == session.id) {
-                        s.copy(
-                            kudosUids = nextUids,
-                            hasUserKudos = !currentlyLiked,
-                            kudosCount = nextUids.size,
-                        )
-                    } else s
-                }
+        applyReactionUpdate(
+            fresh = fresh,
+            uid = uid,
+            field = "kudosUids",
+            fieldOp = kudosOp,
+        ) { s ->
+            s.copy(
+                kudosUids = nextUids,
+                hasUserKudos = !currentlyLiked,
+                kudosCount = nextUids.size,
             )
         }
-        val gid = session.groupId
-        if (gid != null) {
-            feedByGroup[gid] = feedByGroup[gid].orEmpty().map { f ->
-                if (f.id == session.id) {
-                    f.copy(
-                        kudosUids = nextUids,
-                        hasUserKudos = !currentlyLiked,
-                        kudosCount = nextUids.size,
-                    )
-                } else f
-            }
-        }
-        rebuildCombinedFeed()
-
-        if (gid == null) return
-        db.collection("groups").document(gid)
-            .collection("feed").document(session.id)
-            .update("kudosUids", nextUids)
     }
 
     fun addComment(session: FocusSession, text: String) {
         val uid = activeUid ?: return
         val trimmed = text.trim().take(280)
         if (trimmed.isEmpty()) return
-        val handle = _state.value.userHandle
+        val fresh = _feedSessions.value.find { it.id == session.id }
+            ?: _state.value.sessions.find { it.id == session.id }
+            ?: session
         val comment = SessionComment(
             id = UUID.randomUUID().toString().take(8),
             authorUid = uid,
-            authorHandle = handle,
+            authorHandle = _state.value.userHandle,
             text = trimmed,
             timestampLabel = "just now",
         )
+        val nextComments = fresh.comments + comment
+        val commentOp = FieldValue.arrayUnion(
+            mapOf(
+                "id" to comment.id,
+                "authorUid" to comment.authorUid,
+                "authorHandle" to comment.authorHandle,
+                "text" to comment.text,
+                "timestampLabel" to comment.timestampLabel,
+            )
+        )
 
-        val nextComments = session.comments + comment
+        applyReactionUpdate(
+            fresh = fresh,
+            uid = uid,
+            field = "comments",
+            fieldOp = commentOp,
+        ) { s ->
+            s.copy(comments = nextComments)
+        }
+    }
+
+    private fun applyReactionUpdate(
+        fresh: FocusSession,
+        uid: String,
+        field: String,
+        fieldOp: FieldValue,
+        mutate: (FocusSession) -> FocusSession,
+    ) {
+        val targetGroupIds = fresh.effectiveGroupIds()
+            .ifEmpty {
+                if (fresh.visibility == SessionVisibility.GROUP) {
+                    listOfNotNull(_state.value.activeGroupId.takeIf { it.isNotBlank() } ?: _state.value.groupIds.firstOrNull())
+                } else {
+                    emptyList()
+                }
+            }
+
         updateAndPersist { st ->
             st.copy(
                 sessions = st.sessions.map { s ->
-                    if (s.id == session.id) s.copy(comments = nextComments) else s
+                    if (s.id == fresh.id) {
+                        mutate(s).copy(
+                            groupId = s.groupId ?: targetGroupIds.firstOrNull(),
+                            sharedGroupIds = (s.sharedGroupIds + targetGroupIds).distinct(),
+                        )
+                    } else s
                 }
             )
         }
-        val gid = session.groupId
-        if (gid != null) {
+        targetGroupIds.forEach { gid ->
             feedByGroup[gid] = feedByGroup[gid].orEmpty().map { f ->
-                if (f.id == session.id) f.copy(comments = nextComments) else f
+                if (f.id == fresh.id) mutate(f) else f
+            }
+        }
+        if (fresh.sharesWithFriends() && fresh.userUid.isNotBlank()) {
+            feedByFriend[fresh.userUid] = feedByFriend[fresh.userUid].orEmpty().map { f ->
+                if (f.id == fresh.id) mutate(f) else f
             }
         }
         rebuildCombinedFeed()
 
-        if (gid == null) return
-        val commentsPayload = nextComments.map {
-            mapOf(
-                "id" to it.id,
-                "authorUid" to it.authorUid,
-                "authorHandle" to it.authorHandle,
-                "text" to it.text,
-                "timestampLabel" to it.timestampLabel,
+        val updatedSession = _state.value.sessions.find { it.id == fresh.id }
+            ?: mutate(fresh).copy(
+                groupId = targetGroupIds.firstOrNull(),
+                sharedGroupIds = targetGroupIds,
             )
+        val isOwner = fresh.userUid == uid || fresh.userUid.isBlank()
+
+        scope.launch {
+            if (isOwner) {
+                runCatching {
+                    db.collection("users").document(uid)
+                        .collection("sessions").document(fresh.id)
+                        .update(field, fieldOp)
+                        .await()
+                }.onFailure {
+                    runCatching {
+                        db.collection("users").document(uid)
+                            .collection("sessions").document(fresh.id)
+                            .set(sessionToFirestoreMap(updatedSession, uid), SetOptions.merge())
+                            .await()
+                    }
+                }
+            }
+            targetGroupIds.forEach { gid ->
+                val feedRef = db.collection("groups").document(gid).collection("feed").document(fresh.id)
+                val res = runCatching { feedRef.update(field, fieldOp).await() }
+                if (res.isFailure && isOwner) {
+                    runCatching { feedRef.set(sessionToGroupFeedMap(updatedSession, uid)).await() }
+                }
+            }
+            if (fresh.sharesWithFriends() && fresh.userUid.isNotBlank()) {
+                val friendFeedRef = db.collection("users").document(fresh.userUid)
+                    .collection("friend_feed").document(fresh.id)
+                val res = runCatching { friendFeedRef.update(field, fieldOp).await() }
+                if (res.isFailure && isOwner) {
+                    runCatching { friendFeedRef.set(sessionToGroupFeedMap(updatedSession, uid)).await() }
+                }
+            }
         }
-        db.collection("groups").document(gid)
-            .collection("feed").document(session.id)
-            .update("comments", commentsPayload)
     }
 
     fun nudgeCompetitor(groupId: String, target: CompetitorMember) {
@@ -847,29 +987,36 @@ class LatentRepository(private val context: Context) {
 
         val handleResult = claimUniqueHandle(rawHandle)
         val claimedHandle = handleResult.getOrElse { return Result.failure(it) }
+        val claimedReferral = generateAndClaimUniqueReferralCode(
+            uid = uid,
+            handle = claimedHandle,
+            avatarColorHex = _state.value.userAvatarColorHex,
+        ).getOrElse { _state.value.referralCode }
         val now = System.currentTimeMillis()
 
         return runCatching {
+            val userPayload = mutableMapOf<String, Any>(
+                "uid" to uid,
+                "handle" to claimedHandle,
+                "fullName" to cleanName,
+                "displayName" to cleanName,
+                "dateOfBirth" to cleanDob,
+                "acceptedTerms" to true,
+                "acceptedTermsAtMillis" to now,
+                "onboardingCompleted" to true,
+                "updatedAtMillis" to now,
+            )
+            if (claimedReferral.isNotBlank()) {
+                userPayload["referralCode"] = claimedReferral
+            }
             db.collection("users").document(uid)
-                .set(
-                    mapOf(
-                        "uid" to uid,
-                        "handle" to claimedHandle,
-                        "fullName" to cleanName,
-                        "displayName" to cleanName,
-                        "dateOfBirth" to cleanDob,
-                        "acceptedTerms" to true,
-                        "acceptedTermsAtMillis" to now,
-                        "onboardingCompleted" to true,
-                        "updatedAtMillis" to now,
-                    ),
-                    SetOptions.merge(),
-                )
+                .set(userPayload, SetOptions.merge())
                 .await()
 
             updateAndPersist {
                 it.copy(
                     userHandle = claimedHandle,
+                    referralCode = claimedReferral.ifBlank { it.referralCode },
                     fullName = cleanName,
                     displayName = cleanName,
                     dateOfBirth = cleanDob,
@@ -879,6 +1026,243 @@ class LatentRepository(private val context: Context) {
                 )
             }
             claimedHandle
+        }
+    }
+
+    /** Generates and atomically claims a unique permanent referral code (`LAT-XXXXXX`) for this user. */
+    private suspend fun generateAndClaimUniqueReferralCode(
+        uid: String,
+        handle: String,
+        avatarColorHex: Long,
+    ): Result<String> {
+        val existing = _state.value.referralCode
+        if (ReferralLinks.isValidReferralCode(existing)) {
+            return Result.success(existing)
+        }
+        val cleanHandle = handle.trim().removePrefix("@").ifBlank { "user" }.take(40)
+        repeat(10) {
+            val candidate = ReferralLinks.generateCandidateCode()
+            val claimed = runCatching {
+                db.runTransaction { tx ->
+                    val ref = db.collection("referrals").document(candidate)
+                    val snap = tx.get(ref)
+                    if (snap.exists() && snap.getString("ownerUid") != uid) {
+                        throw IllegalStateException("collision")
+                    }
+                    if (!snap.exists()) {
+                        tx.set(
+                            ref,
+                            mapOf(
+                                "code" to candidate,
+                                "ownerUid" to uid,
+                                "ownerHandle" to cleanHandle,
+                                "avatarColorHex" to avatarColorHex,
+                                "createdAtMillis" to System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                    candidate
+                }.await()
+            }
+            if (claimed.isSuccess) return claimed
+        }
+        return Result.failure(IllegalStateException("Could not reserve a unique referral code right now."))
+    }
+
+    /** Ensures existing users who completed onboarding before referral codes get a unique permanent code. */
+    private fun ensureReferralCodeForCurrentUserAsync(
+        uid: String,
+        handle: String,
+        avatarColorHex: Long,
+    ) {
+        if (referralGenerationInFlightForUid == uid) return
+        if (ReferralLinks.isValidReferralCode(_state.value.referralCode)) return
+        referralGenerationInFlightForUid = uid
+        scope.launch {
+            try {
+                val res = generateAndClaimUniqueReferralCode(uid, handle, avatarColorHex)
+                val code = res.getOrNull() ?: return@launch
+                db.collection("users").document(uid)
+                    .set(
+                        mapOf(
+                            "referralCode" to code,
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                        ),
+                        SetOptions.merge(),
+                    )
+                    .await()
+                updateAndPersist { cur ->
+                    if (cur.referralCode.isBlank()) cur.copy(referralCode = code) else cur
+                }
+            } catch (_: Exception) {
+            } finally {
+                if (referralGenerationInFlightForUid == uid) {
+                    referralGenerationInFlightForUid = null
+                }
+            }
+        }
+    }
+
+    /** Search app users by `@handle` prefix via the bounded non-PII `/handles` index. */
+    suspend fun searchHandlesPrefix(rawQuery: String): List<UserSearchHit> {
+        val myUid = activeUid ?: return emptyList()
+        val q = normalizeHandle(rawQuery)
+        return runCatching {
+            val snap = if (q.isBlank()) {
+                db.collection("handles")
+                    .orderBy("handle")
+                    .limit(15)
+                    .get()
+                    .await()
+            } else {
+                db.collection("handles")
+                    .orderBy("handle")
+                    .startAt(q)
+                    .endAt(q + "\uf8ff")
+                    .limit(15)
+                    .get()
+                    .await()
+            }
+            snap.documents.mapNotNull { doc ->
+                val ownerUid = doc.getString("ownerUid") ?: return@mapNotNull null
+                val handle = doc.getString("handle") ?: doc.id
+                if (ownerUid == myUid || handle.isBlank()) return@mapNotNull null
+                UserSearchHit(uid = ownerUid, handle = handle)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Connect as mutual friends using a unique referral code (`LAT-XXXXXX`), invite link, or `@handle`. */
+    suspend fun addFriendByInput(rawInput: String): Result<String> {
+        val uid = activeUid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val myState = _state.value
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter a referral code, invite link, or @handle."))
+        }
+
+        return runCatching {
+            val extractedCode = ReferralLinks.extractReferralCode(trimmed)
+            var friendUid = ""
+            var friendHandle = ""
+            var friendColor = 0xFFE8C95F
+            var viaCode = ""
+
+            if (extractedCode != null) {
+                val snap = db.collection("referrals").document(extractedCode).get().await()
+                if (!snap.exists()) {
+                    error("No user found with referral code $extractedCode")
+                }
+                friendUid = snap.getString("ownerUid").orEmpty()
+                friendHandle = snap.getString("ownerHandle").orEmpty()
+                friendColor = snap.getLong("avatarColorHex") ?: 0xFFE8C95F
+                viaCode = extractedCode
+            } else {
+                val cleanHandle = normalizeHandle(trimmed)
+                if (cleanHandle.length < 3) {
+                    error("Enter a valid LAT-XXXXXX referral code or @handle.")
+                }
+                val snap = db.collection("handles").document(cleanHandle).get().await()
+                if (!snap.exists()) {
+                    error("No user found with handle @$cleanHandle")
+                }
+                friendUid = snap.getString("ownerUid").orEmpty()
+                friendHandle = cleanHandle
+            }
+
+            if (friendUid.isBlank() || friendHandle.isBlank()) {
+                error("Could not find friend profile.")
+            }
+            if (friendUid == uid) {
+                error("That's your own referral code!")
+            }
+
+            val now = System.currentTimeMillis()
+            val myFriendRef = db.collection("users").document(uid).collection("friends").document(friendUid)
+            val theirFriendRef = db.collection("users").document(friendUid).collection("friends").document(uid)
+
+            val myExisting = myFriendRef.get().await()
+            if (!myExisting.exists()) {
+                myFriendRef.set(
+                    mapOf(
+                        "friendUid" to friendUid,
+                        "handle" to friendHandle.take(40),
+                        "avatarColorHex" to friendColor,
+                        "addedByCode" to viaCode,
+                        "addedAtMillis" to now,
+                    )
+                ).await()
+            }
+
+            val theirExisting = theirFriendRef.get().await()
+            if (!theirExisting.exists()) {
+                theirFriendRef.set(
+                    mapOf(
+                        "friendUid" to uid,
+                        "handle" to myState.userHandle.take(40).ifBlank { "user" },
+                        "avatarColorHex" to myState.userAvatarColorHex,
+                        "addedByCode" to viaCode,
+                        "addedAtMillis" to now,
+                    )
+                ).await()
+            }
+
+            val newFriend = FriendProfile(
+                uid = friendUid,
+                handle = friendHandle,
+                avatarColorHex = friendColor,
+                addedByCode = viaCode,
+                addedAtMillis = now,
+            )
+            updateAndPersist { cur ->
+                val without = cur.friends.filterNot { it.uid == friendUid }
+                cur.copy(friends = listOf(newFriend) + without)
+            }
+            ensureFriendDetailListeners((_state.value.friends.map { it.uid } + friendUid).distinct())
+            showTransientBanner(friendHandle, "You and @$friendHandle are now friends!")
+            friendHandle
+        }
+    }
+
+    fun removeFriend(friendUid: String) {
+        val uid = activeUid ?: return
+        friendDetailRegs.remove(friendUid)?.forEach { it.remove() }
+        feedByFriend.remove(friendUid)
+        updateAndPersist { st ->
+            st.copy(friends = st.friends.filterNot { it.uid == friendUid })
+        }
+        tickLiveFriends()
+        rebuildCombinedFeed()
+
+        scope.launch {
+            runCatching {
+                db.collection("users").document(uid).collection("friends").document(friendUid).delete().await()
+            }
+            runCatching {
+                db.collection("users").document(friendUid).collection("friends").document(uid).delete().await()
+            }
+        }
+    }
+
+    fun nudgeFriend(friend: FriendProfile) {
+        val uid = activeUid ?: return
+        val myHandle = _state.value.userHandle
+        showTransientBanner(myHandle, "You nudged @${friend.handle} to lock in")
+        if (friend.uid.isNotBlank() && friend.uid != uid) {
+            val nudgeId = UUID.randomUUID().toString().take(12)
+            db.collection("users").document(friend.uid)
+                .collection("nudges").document(nudgeId)
+                .set(
+                    mapOf(
+                        "id" to nudgeId,
+                        "senderUid" to uid,
+                        "senderHandle" to myHandle,
+                        "message" to "$myHandle nudged you to lock in",
+                        "timeLabel" to "now",
+                        "createdAtMillis" to System.currentTimeMillis(),
+                        "read" to false,
+                    )
+                )
         }
     }
 
@@ -983,6 +1367,7 @@ class LatentRepository(private val context: Context) {
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists()) return@addSnapshotListener
                 val handle = snap.getString("handle")
+                val referralCode = snap.getString("referralCode").orEmpty()
                 val fullName = snap.getString("fullName")
                 val dob = snap.getString("dateOfBirth")
                 val acceptedTerms = snap.getBoolean("acceptedTerms")
@@ -1017,6 +1402,7 @@ class LatentRepository(private val context: Context) {
                 updateAndPersist { st ->
                     st.copy(
                         userHandle = handle ?: st.userHandle,
+                        referralCode = referralCode.ifBlank { st.referralCode },
                         fullName = fullName ?: st.fullName,
                         displayName = if (!fullName.isNullOrBlank()) fullName else st.displayName,
                         dateOfBirth = dob ?: st.dateOfBirth,
@@ -1037,6 +1423,13 @@ class LatentRepository(private val context: Context) {
                         activeGroupId = st.activeGroupId.ifBlank { groupIds.firstOrNull().orEmpty() },
                     )
                 }
+                if ((onboardingDone == true || _state.value.onboardingCompleted) && referralCode.isBlank()) {
+                    ensureReferralCodeForCurrentUserAsync(
+                        uid = uid,
+                        handle = handle ?: _state.value.userHandle,
+                        avatarColorHex = _state.value.userAvatarColorHex,
+                    )
+                }
                 ensureGroupListeners(groupIds)
             }
 
@@ -1047,6 +1440,8 @@ class LatentRepository(private val context: Context) {
                 val remoteSessions = snap.documents.mapNotNull { doc ->
                     val id = doc.getString("id") ?: doc.id
                     val existing = localById[id]
+                    val feedOverride = feedByGroup.values.flatten().find { it.id == id }
+                        ?: feedByFriend[uid]?.find { it.id == id }
                     val vis = doc.getString("visibility")
                         ?.let { runCatching { SessionVisibility.valueOf(it) }.getOrNull() }
                         ?: SessionVisibility.GROUP
@@ -1056,6 +1451,23 @@ class LatentRepository(private val context: Context) {
                     val tmr = doc.getString("timerOverlayStyle")
                         ?.let { runCatching { TimerOverlayStyle.valueOf(it) }.getOrNull() }
                         ?: TimerOverlayStyle.NONE
+                    val docKudosUids = (doc.get("kudosUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    val docComments = parseCommentsList(doc.get("comments"))
+                    val resolvedKudosUids = when {
+                        feedOverride != null -> feedOverride.kudosUids
+                        docKudosUids.isNotEmpty() -> docKudosUids
+                        existing != null && pendingUploadIds.contains(id) -> existing.kudosUids
+                        else -> docKudosUids
+                    }
+                    val resolvedComments = when {
+                        feedOverride != null -> feedOverride.comments
+                        docComments.isNotEmpty() -> docComments
+                        existing != null && pendingUploadIds.contains(id) -> existing.comments
+                        else -> docComments
+                    }
+                    val resolvedGroupId = doc.getString("groupId") ?: feedOverride?.groupId ?: existing?.groupId
+                    val docGroupIds = (doc.get("sharedGroupIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    val docSharedFriends = doc.getBoolean("sharedWithFriends") ?: (vis == SessionVisibility.FRIENDS)
 
                     FocusSession(
                         id = id,
@@ -1076,9 +1488,17 @@ class LatentRepository(private val context: Context) {
                         trimStartFrac = (doc.getDouble("trimStartFrac") ?: 0.0).toFloat(),
                         trimEndFrac = (doc.getDouble("trimEndFrac") ?: 1.0).toFloat(),
                         playbackSpeed = (doc.getDouble("playbackSpeed") ?: 1.0).toFloat(),
+                        kudosUids = resolvedKudosUids,
+                        kudosCount = resolvedKudosUids.size,
+                        hasUserKudos = resolvedKudosUids.contains(uid),
+                        comments = resolvedComments,
                         caption = doc.getString("caption") ?: "",
-                        groupId = existing?.groupId,
-                        isEditLocked = existing?.isEditLocked ?: (vis != SessionVisibility.PRIVATE),
+                        groupId = resolvedGroupId,
+                        sharedWithFriends = docSharedFriends,
+                        sharedGroupIds = (docGroupIds + listOfNotNull(resolvedGroupId)).distinct(),
+                        isEditLocked = doc.getBoolean("isEditLocked")
+                            ?: existing?.isEditLocked
+                            ?: (vis != SessionVisibility.PRIVATE),
                         createdAtMillis = doc.getLong("createdAtMillis") ?: 0L,
                     )
                 }.filter { !pendingDeleteIds.contains(it.id) }
@@ -1120,6 +1540,173 @@ class LatentRepository(private val context: Context) {
                     timeLabel = latest.getString("timeLabel") ?: "now",
                 )
             }
+
+        friendsReg = db.collection("users").document(uid).collection("friends")
+            .addSnapshotListener { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                val existingByUid = _state.value.friends.associateBy { it.uid }
+                val remoteFriends = snap.documents.mapNotNull { doc ->
+                    val fUid = doc.getString("friendUid") ?: doc.id
+                    if (fUid.isBlank()) return@mapNotNull null
+                    val prev = existingByUid[fUid]
+                    FriendProfile(
+                        uid = fUid,
+                        handle = doc.getString("handle") ?: prev?.handle ?: "friend",
+                        avatarColorHex = doc.getLong("avatarColorHex") ?: prev?.avatarColorHex ?: 0xFFE8C95F,
+                        addedByCode = doc.getString("addedByCode") ?: prev?.addedByCode.orEmpty(),
+                        addedAtMillis = doc.getLong("addedAtMillis") ?: prev?.addedAtMillis ?: 0L,
+                        streakWeeks = prev?.streakWeeks ?: 0,
+                        isLive = prev?.isLive ?: false,
+                        liveTag = prev?.liveTag,
+                        liveStartedAtMillis = prev?.liveStartedAtMillis,
+                    )
+                }.sortedByDescending { it.addedAtMillis }
+
+                updateAndPersist { st -> st.copy(friends = remoteFriends) }
+                ensureFriendDetailListeners(remoteFriends.map { it.uid })
+                tickLiveFriends()
+            }
+        ensureFriendDetailListeners(_state.value.friends.map { it.uid })
+    }
+
+    private fun parseCommentsList(rawList: Any?): List<SessionComment> =
+        (rawList as? List<*>)?.mapNotNull { raw ->
+            val m = raw as? Map<*, *> ?: return@mapNotNull null
+            SessionComment(
+                id = m["id"] as? String ?: "",
+                authorUid = m["authorUid"] as? String ?: "",
+                authorHandle = m["authorHandle"] as? String ?: "user",
+                text = m["text"] as? String ?: "",
+                timestampLabel = m["timestampLabel"] as? String ?: "",
+            )
+        } ?: emptyList()
+
+    private fun commentsToFirestoreList(comments: List<SessionComment>): List<Map<String, Any>> =
+        comments.map {
+            mapOf(
+                "id" to it.id,
+                "authorUid" to it.authorUid,
+                "authorHandle" to it.authorHandle,
+                "text" to it.text,
+                "timestampLabel" to it.timestampLabel,
+            )
+        }
+
+    private fun parseFeedDoc(
+        doc: com.google.firebase.firestore.DocumentSnapshot,
+        currentUid: String,
+        visibility: SessionVisibility,
+        groupId: String?,
+    ): FocusSession {
+        val kudosUids = (doc.get("kudosUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val comments = parseCommentsList(doc.get("comments"))
+
+        return FocusSession(
+            id = doc.getString("id") ?: doc.id,
+            userUid = doc.getString("authorUid") ?: "",
+            userHandle = doc.getString("userHandle") ?: "user",
+            avatarColorHex = doc.getLong("avatarColorHex") ?: 0xFFC2A24E,
+            tag = doc.getString("tag") ?: "Focus",
+            tagColorHex = doc.getLong("tagColorHex") ?: 0xFFC2A24E,
+            durationSeconds = (doc.getLong("durationSeconds") ?: 0L).toInt(),
+            startedAtMillis = doc.getLong("startedAtMillis") ?: 0L,
+            dateLabel = doc.getString("dateLabel") ?: "",
+            visibility = visibility,
+            stickerStyle = doc.getString("stickerStyle")
+                ?.let { runCatching { StickerStyle.valueOf(it) }.getOrNull() }
+                ?: StickerStyle.CLASSIC,
+            timerOverlayStyle = doc.getString("timerOverlayStyle")
+                ?.let { runCatching { TimerOverlayStyle.valueOf(it) }.getOrNull() }
+                ?: TimerOverlayStyle.NONE,
+            caption = doc.getString("caption") ?: "",
+            kudosUids = kudosUids,
+            kudosCount = kudosUids.size,
+            hasUserKudos = kudosUids.contains(currentUid),
+            comments = comments,
+            groupId = groupId,
+            isEditLocked = true,
+        )
+    }
+
+    private fun ensureFriendDetailListeners(friendUids: List<String>) {
+        val myUid = activeUid ?: return
+        val watchedFeedOwners = (friendUids + myUid).distinct()
+        val removed = friendDetailRegs.keys - watchedFeedOwners.toSet()
+        removed.forEach { fUid ->
+            friendDetailRegs.remove(fUid)?.forEach { it.remove() }
+            feedByFriend.remove(fUid)
+        }
+        watchedFeedOwners.forEach { targetUid ->
+            if (friendDetailRegs.containsKey(targetUid)) return@forEach
+            val regs = mutableListOf<ListenerRegistration>()
+
+            if (targetUid != myUid) {
+                regs += db.collection("users").document(targetUid)
+                    .collection("presence").document("status")
+                    .addSnapshotListener { snap, _ ->
+                        if (snap == null || !snap.exists()) return@addSnapshotListener
+                        val isLive = snap.getBoolean("isLive") ?: false
+                        val liveTag = snap.getString("liveTag")
+                        val liveStarted = snap.getLong("liveStartedAtMillis")
+                        val streak = (snap.getLong("streakWeeks") ?: 0L).toInt()
+                        val avatarColor = snap.getLong("avatarColorHex")
+                        val fHandle = snap.getString("handle")
+                        updateAndPersist { st ->
+                            st.copy(
+                                friends = st.friends.map { f ->
+                                    if (f.uid == targetUid) {
+                                        f.copy(
+                                            handle = fHandle ?: f.handle,
+                                            avatarColorHex = avatarColor ?: f.avatarColorHex,
+                                            streakWeeks = streak,
+                                            isLive = isLive,
+                                            liveTag = liveTag,
+                                            liveStartedAtMillis = liveStarted,
+                                        )
+                                    } else f
+                                }
+                            )
+                        }
+                        tickLiveFriends()
+                    }
+            }
+
+            regs += db.collection("users").document(targetUid)
+                .collection("friend_feed")
+                .addSnapshotListener { snap, _ ->
+                    if (snap == null) return@addSnapshotListener
+                    val posts = snap.documents.map { doc ->
+                        parseFeedDoc(
+                            doc = doc,
+                            currentUid = myUid,
+                            visibility = SessionVisibility.FRIENDS,
+                            groupId = null,
+                        )
+                    }.filterNot { pendingDeleteIds.contains(it.id) }
+                    feedByFriend[targetUid] = posts
+                    val feedById = posts.associateBy { it.id }
+                    if (targetUid == myUid && feedById.isNotEmpty()) {
+                        updateAndPersist { st ->
+                            st.copy(
+                                sessions = st.sessions.map { s ->
+                                    val f = feedById[s.id]
+                                    if (f != null) {
+                                        s.copy(
+                                            kudosUids = f.kudosUids,
+                                            kudosCount = f.kudosCount,
+                                            hasUserKudos = f.hasUserKudos,
+                                            comments = f.comments,
+                                        )
+                                    } else s
+                                }
+                            )
+                        }
+                    }
+                    rebuildCombinedFeed()
+                }
+
+            friendDetailRegs[targetUid] = regs
+        }
     }
 
     private fun ensureGroupListeners(groupIds: List<String>) {
@@ -1212,42 +1799,11 @@ class LatentRepository(private val context: Context) {
                     if (snap == null) return@addSnapshotListener
                     val uid = activeUid.orEmpty()
                     val posts = snap.documents.map { doc ->
-                        val kudosUids = (doc.get("kudosUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                        val comments = (doc.get("comments") as? List<*>)?.mapNotNull { raw ->
-                            val m = raw as? Map<*, *> ?: return@mapNotNull null
-                            SessionComment(
-                                id = m["id"] as? String ?: "",
-                                authorUid = m["authorUid"] as? String ?: "",
-                                authorHandle = m["authorHandle"] as? String ?: "user",
-                                text = m["text"] as? String ?: "",
-                                timestampLabel = m["timestampLabel"] as? String ?: "",
-                            )
-                        } ?: emptyList()
-
-                        FocusSession(
-                            id = doc.getString("id") ?: doc.id,
-                            userUid = doc.getString("authorUid") ?: "",
-                            userHandle = doc.getString("userHandle") ?: "user",
-                            avatarColorHex = doc.getLong("avatarColorHex") ?: 0xFFC2A24E,
-                            tag = doc.getString("tag") ?: "Focus",
-                            tagColorHex = doc.getLong("tagColorHex") ?: 0xFFC2A24E,
-                            durationSeconds = (doc.getLong("durationSeconds") ?: 0L).toInt(),
-                            startedAtMillis = doc.getLong("startedAtMillis") ?: 0L,
-                            dateLabel = doc.getString("dateLabel") ?: "",
+                        parseFeedDoc(
+                            doc = doc,
+                            currentUid = uid,
                             visibility = SessionVisibility.GROUP,
-                            stickerStyle = doc.getString("stickerStyle")
-                                ?.let { runCatching { StickerStyle.valueOf(it) }.getOrNull() }
-                                ?: StickerStyle.CLASSIC,
-                            timerOverlayStyle = doc.getString("timerOverlayStyle")
-                                ?.let { runCatching { TimerOverlayStyle.valueOf(it) }.getOrNull() }
-                                ?: TimerOverlayStyle.NONE,
-                            caption = doc.getString("caption") ?: "",
-                            kudosUids = kudosUids,
-                            kudosCount = kudosUids.size,
-                            hasUserKudos = kudosUids.contains(uid),
-                            comments = comments,
                             groupId = gid,
-                            isEditLocked = true,
                         )
                     }
                     feedByGroup[gid] = posts.filterNot { pendingDeleteIds.contains(it.id) }
@@ -1278,24 +1834,45 @@ class LatentRepository(private val context: Context) {
     }
 
     private fun rebuildCombinedFeed() {
-        val localShared = _state.value.sessions.filter { it.visibility != SessionVisibility.PRIVATE }
-        val groupShared = feedByGroup.values.flatten()
-        val mergedById = linkedMapOf<String, FocusSession>()
-        // Group feed holds shared kudos/comments metadata; merge with local frames if owned
-        val localById = localShared.associateBy { it.id }
-        groupShared.forEach { g ->
-            val local = localById[g.id]
-            mergedById[g.id] = if (local != null) {
-                g.copy(
-                    framePaths = local.framePaths,
-                    trimStartFrac = local.trimStartFrac,
-                    trimEndFrac = local.trimEndFrac,
-                    playbackSpeed = local.playbackSpeed,
-                    isCameraOn = local.isCameraOn,
-                    syntheticSceneSeed = local.syntheticSceneSeed,
-                )
-            } else g
+        val localShared = _state.value.sessions.filter {
+            it.visibility != SessionVisibility.PRIVATE || it.sharesWithFriends() || it.sharesWithGroups()
         }
+        val groupPosts = feedByGroup.values.flatten()
+        val friendPosts = feedByFriend.values.flatten()
+        val mergedById = linkedMapOf<String, FocusSession>()
+        val localById = localShared.associateBy { it.id }
+
+        fun mergePost(incoming: FocusSession, fromFriends: Boolean, fromGroup: String?) {
+            val existing = mergedById[incoming.id]
+            val local = localById[incoming.id]
+            val mergedGroupIds = ((existing?.sharedGroupIds.orEmpty()) +
+                listOfNotNull(fromGroup, existing?.groupId, local?.groupId) +
+                (local?.sharedGroupIds.orEmpty())).distinct()
+            val mergedFriends = fromFriends ||
+                (existing?.sharedWithFriends == true) ||
+                (local?.sharesWithFriends() == true)
+            val base = existing ?: incoming
+            val bestKudos = if (incoming.kudosUids.size >= base.kudosUids.size) incoming.kudosUids else base.kudosUids
+            val bestComments = if (incoming.comments.size >= base.comments.size) incoming.comments else base.comments
+            mergedById[incoming.id] = base.copy(
+                groupId = mergedGroupIds.firstOrNull(),
+                sharedGroupIds = mergedGroupIds,
+                sharedWithFriends = mergedFriends,
+                kudosUids = bestKudos,
+                kudosCount = bestKudos.size,
+                hasUserKudos = activeUid?.let { bestKudos.contains(it) } ?: base.hasUserKudos,
+                comments = bestComments,
+                framePaths = local?.framePaths ?: base.framePaths,
+                trimStartFrac = local?.trimStartFrac ?: base.trimStartFrac,
+                trimEndFrac = local?.trimEndFrac ?: base.trimEndFrac,
+                playbackSpeed = local?.playbackSpeed ?: base.playbackSpeed,
+                isCameraOn = local?.isCameraOn ?: base.isCameraOn,
+                syntheticSceneSeed = local?.syntheticSceneSeed ?: base.syntheticSceneSeed,
+            )
+        }
+
+        groupPosts.forEach { g -> mergePost(g, fromFriends = false, fromGroup = g.groupId) }
+        friendPosts.forEach { f -> mergePost(f, fromFriends = true, fromGroup = null) }
         localShared.forEach { l ->
             if (!mergedById.containsKey(l.id)) mergedById[l.id] = l
         }
@@ -1316,14 +1893,23 @@ class LatentRepository(private val context: Context) {
                 val accepted = snap.getBoolean("acceptedTerms") ?: false
                 val acceptedAt = snap.getLong("acceptedTermsAtMillis") ?: 0L
                 val handle = snap.getString("handle")
+                val referralCode = snap.getString("referralCode").orEmpty()
                 updateAndPersist { st ->
                     st.copy(
                         userHandle = handle ?: st.userHandle,
+                        referralCode = referralCode.ifBlank { st.referralCode },
                         fullName = if (fullName.isNotBlank()) fullName else st.fullName,
                         dateOfBirth = if (dob.isNotBlank()) dob else st.dateOfBirth,
                         acceptedTerms = accepted || st.acceptedTerms,
                         acceptedTermsAtMillis = if (acceptedAt > 0L) acceptedAt else st.acceptedTermsAtMillis,
                         onboardingCompleted = onboardingDone || st.onboardingCompleted,
+                    )
+                }
+                if (onboardingDone && referralCode.isBlank()) {
+                    ensureReferralCodeForCurrentUserAsync(
+                        uid = user.uid,
+                        handle = handle ?: _state.value.userHandle,
+                        avatarColorHex = _state.value.userAvatarColorHex,
                     )
                 }
             }
@@ -1394,37 +1980,43 @@ class LatentRepository(private val context: Context) {
         )
     }
 
-    private fun userStateToFirestoreMap(st: LatentPersistedState): Map<String, Any?> = mapOf(
-        "uid" to st.uid,
-        "handle" to st.userHandle.take(40).ifBlank { "user" },
-        "fullName" to st.fullName.take(80),
-        "dateOfBirth" to st.dateOfBirth.take(20),
-        "acceptedTerms" to st.acceptedTerms,
-        "acceptedTermsAtMillis" to st.acceptedTermsAtMillis,
-        "onboardingCompleted" to st.onboardingCompleted,
-        "displayName" to st.displayName.take(80),
-        "email" to st.email,
-        "photoUrl" to st.photoUrl,
-        "avatarColorHex" to st.userAvatarColorHex,
-        "goalMinutes" to st.goalMinutes.coerceIn(1, 1440),
-        "pomodoroFocusMinutes" to st.pomodoroFocusMinutes.coerceIn(1, 240),
-        "pomodoroBreakMinutes" to st.pomodoroBreakMinutes.coerceIn(1, 120),
-        "autoDimEnabled" to st.autoDimEnabled,
-        "pauseOnAppSwitch" to st.pauseOnAppSwitch,
-        "appBlockerEnabled" to st.appBlockerEnabled,
-        "selectedTagName" to st.selectedTagName.take(40),
-        "selectedVisibility" to st.selectedVisibility.name,
-        "tags" to st.tags.take(50).map { mapOf("name" to it.name, "colorHex" to it.colorHex) },
-        "blockedApps" to st.blockedApps.take(100).map {
-            mapOf("packageName" to it.packageName, "appName" to it.appName, "isBlocked" to it.isBlocked)
-        },
-        "groupIds" to st.groupIds.take(50),
-        "streakWeeks" to st.streakWeeks.coerceIn(0, 1000),
-        "createdAtMillis" to st.createdAtMillis,
-        "updatedAtMillis" to System.currentTimeMillis(),
-    )
+    private fun userStateToFirestoreMap(st: LatentPersistedState): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>(
+            "uid" to st.uid,
+            "handle" to st.userHandle.take(40).ifBlank { "user" },
+            "fullName" to st.fullName.take(80),
+            "dateOfBirth" to st.dateOfBirth.take(20),
+            "acceptedTerms" to st.acceptedTerms,
+            "acceptedTermsAtMillis" to st.acceptedTermsAtMillis,
+            "onboardingCompleted" to st.onboardingCompleted,
+            "displayName" to st.displayName.take(80),
+            "email" to st.email,
+            "photoUrl" to st.photoUrl,
+            "avatarColorHex" to st.userAvatarColorHex,
+            "goalMinutes" to st.goalMinutes.coerceIn(1, 1440),
+            "pomodoroFocusMinutes" to st.pomodoroFocusMinutes.coerceIn(1, 240),
+            "pomodoroBreakMinutes" to st.pomodoroBreakMinutes.coerceIn(1, 120),
+            "autoDimEnabled" to st.autoDimEnabled,
+            "pauseOnAppSwitch" to st.pauseOnAppSwitch,
+            "appBlockerEnabled" to st.appBlockerEnabled,
+            "selectedTagName" to st.selectedTagName.take(40),
+            "selectedVisibility" to st.selectedVisibility.name,
+            "tags" to st.tags.take(50).map { mapOf("name" to it.name, "colorHex" to it.colorHex) },
+            "blockedApps" to st.blockedApps.take(100).map {
+                mapOf("packageName" to it.packageName, "appName" to it.appName, "isBlocked" to it.isBlocked)
+            },
+            "groupIds" to st.groupIds.take(50),
+            "streakWeeks" to st.streakWeeks.coerceIn(0, 1000),
+            "createdAtMillis" to st.createdAtMillis,
+            "updatedAtMillis" to System.currentTimeMillis(),
+        )
+        if (ReferralLinks.isValidReferralCode(st.referralCode)) {
+            map["referralCode"] = st.referralCode
+        }
+        return map
+    }
 
-    private fun sessionToFirestoreMap(s: FocusSession, uid: String): Map<String, Any> = mapOf(
+    private fun sessionToFirestoreMap(s: FocusSession, uid: String): Map<String, Any?> = mapOf(
         "id" to s.id,
         "userUid" to uid,
         "userHandle" to s.userHandle.take(40),
@@ -1443,6 +2035,12 @@ class LatentRepository(private val context: Context) {
         "trimEndFrac" to s.trimEndFrac.toDouble(),
         "playbackSpeed" to s.playbackSpeed.toDouble(),
         "caption" to s.caption.take(500),
+        "groupId" to s.groupId,
+        "sharedWithFriends" to s.sharedWithFriends,
+        "sharedGroupIds" to s.sharedGroupIds.take(50),
+        "isEditLocked" to s.isEditLocked,
+        "kudosUids" to s.kudosUids.take(200),
+        "comments" to commentsToFirestoreList(s.comments.take(200)),
         "createdAtMillis" to s.createdAtMillis,
     )
 
@@ -1459,16 +2057,8 @@ class LatentRepository(private val context: Context) {
         "stickerStyle" to s.stickerStyle.name,
         "timerOverlayStyle" to s.timerOverlayStyle.name,
         "caption" to s.caption.take(500),
-        "kudosUids" to s.kudosUids,
-        "comments" to s.comments.map {
-            mapOf(
-                "id" to it.id,
-                "authorUid" to it.authorUid,
-                "authorHandle" to it.authorHandle,
-                "text" to it.text,
-                "timestampLabel" to it.timestampLabel,
-            )
-        },
+        "kudosUids" to s.kudosUids.take(200),
+        "comments" to commentsToFirestoreList(s.comments.take(200)),
     )
 
     private fun memberToFirestoreMap(m: CompetitorMember): Map<String, Any?> = mapOf(
@@ -1576,8 +2166,11 @@ class LatentRepository(private val context: Context) {
         userDocReg?.remove(); userDocReg = null
         sessionsReg?.remove(); sessionsReg = null
         nudgesReg?.remove(); nudgesReg = null
+        friendsReg?.remove(); friendsReg = null
         groupRegs.values.flatten().forEach { it.remove() }
         groupRegs.clear()
+        friendDetailRegs.values.flatten().forEach { it.remove() }
+        friendDetailRegs.clear()
     }
 
     private fun deriveHandle(user: FirebaseUser): String {

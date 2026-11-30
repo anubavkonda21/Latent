@@ -2,6 +2,7 @@ package com.example.latent.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -127,10 +128,16 @@ fun RecordScreen(
     ) { granted ->
         hasCameraPermission = granted
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
-    // Explicitly unbind all CameraX use cases whenever Camera is toggled OFF
-    LaunchedEffect(recorder.isCameraOn) {
-        if (!recorder.isCameraOn) {
+    val isPomodoroBreak = recorder.isPomodoroBreak
+    val shouldShowCameraPreview = recorder.isCameraOn && hasCameraPermission && !isPomodoroBreak
+
+    // Explicitly unbind all CameraX use cases whenever camera is off or Pomodoro enters Break
+    LaunchedEffect(shouldShowCameraPreview) {
+        if (!shouldShowCameraPreview) {
             val future = ProcessCameraProvider.getInstance(context)
             future.addListener({
                 runCatching { future.get().unbindAll() }
@@ -164,7 +171,11 @@ fun RecordScreen(
         when (recorder.timerMode) {
             TimerMode.STOPWATCH -> "STOPWATCH"
             TimerMode.TIMER -> "GOAL · ${persisted.goalMinutes}M"
-            TimerMode.POMODORO -> "POMODORO · ${recorder.pomodoroPhase.label.uppercase(Locale.US)} ${recorder.pomodoroRound}"
+            TimerMode.POMODORO -> if (recorder.pomodoroPhase == PomodoroPhase.BREAK) {
+                "POMODORO · ${persisted.pomodoroBreakMinutes}M BREAK"
+            } else {
+                "POMODORO · FOCUS ${recorder.pomodoroRound}"
+            }
         }
     }
 
@@ -173,15 +184,15 @@ fun RecordScreen(
             .fillMaxSize()
             .background(LatentColors.Bg),
     ) {
-        // 1. Camera Preview OR Atmospheric Camera-Off Canvas
-        if (recorder.isCameraOn && hasCameraPermission) {
+        // 1. Camera Preview OR Atmospheric Camera-Off / Break Canvas
+        if (shouldShowCameraPreview) {
             CameraFocusPreview(
                 useFrontCamera = recorder.useFrontCamera,
-                isRecording = recorder.phase == RecordingPhase.RECORDING,
+                isRecording = recorder.isCameraCaptureAllowed,
                 onAnalyzeFrame = { image ->
                     val buf = viewModel.getCaptureBuffer()
                     val now = System.currentTimeMillis()
-                    if (buf != null && buf.shouldCaptureNow(now)) {
+                    if (buf != null && viewModel.recorder.value.isCameraCaptureAllowed && buf.shouldCaptureNow(now)) {
                         buf.saveCameraFrame(image, now)
                         viewModel.onFrameSaved()
                     }
@@ -202,20 +213,60 @@ fun RecordScreen(
                     )
             )
         } else {
-            // Pure Focus Timer / Camera-Off dark ambient canvas
+            // Pure Focus Timer / Camera-Off / Pomodoro Break ambient canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                Color(selectedTag.colorHex).copy(alpha = 0.16f),
+                                if (isPomodoroBreak) Color(0xFF85977A).copy(alpha = 0.22f)
+                                else Color(selectedTag.colorHex).copy(alpha = 0.16f),
                                 LatentColors.Bg,
                             ),
                         )
                     ),
             )
-            if (recorder.isCameraOn && !hasCameraPermission) {
+            if (isPomodoroBreak) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = LatentColors.Surface.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp)
+                        .padding(top = 36.dp)
+                        .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(18.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "${persisted.pomodoroBreakMinutes}-minute break",
+                            fontFamily = InstrumentSans,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            color = LatentColors.Paper,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Camera stopped recording. You'll hear a sound when break finishes for round ${recorder.pomodoroRound + 1}.",
+                            fontSize = 13.sp,
+                            color = LatentColors.Text2,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        TextButton(onClick = { viewModel.skipPomodoroBreak() }) {
+                            Text(
+                                text = "Skip break",
+                                color = LatentColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            } else if (recorder.isCameraOn && !hasCameraPermission) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = LatentColors.Surface.copy(alpha = 0.92f),
@@ -279,8 +330,18 @@ fun RecordScreen(
             ) {
                 when (recorder.phase) {
                     RecordingPhase.IDLE -> LatentWordmark(fontSizeSp = 24f)
-                    RecordingPhase.RECORDING -> RecordingStatusPill(isPaused = false, frames = recorder.capturedFramesCount, isCameraOn = recorder.isCameraOn)
-                    RecordingPhase.PAUSED -> RecordingStatusPill(isPaused = true, frames = recorder.capturedFramesCount, isCameraOn = recorder.isCameraOn)
+                    RecordingPhase.RECORDING -> RecordingStatusPill(
+                        isPaused = false,
+                        isBreak = isPomodoroBreak,
+                        frames = recorder.capturedFramesCount,
+                        isCameraOn = recorder.isCameraOn,
+                    )
+                    RecordingPhase.PAUSED -> RecordingStatusPill(
+                        isPaused = true,
+                        isBreak = false,
+                        frames = recorder.capturedFramesCount,
+                        isCameraOn = recorder.isCameraOn,
+                    )
                 }
 
                 Row(
@@ -323,7 +384,7 @@ fun RecordScreen(
                         )
                     }
 
-                    if (recorder.isCameraOn && recorder.phase != RecordingPhase.PAUSED) {
+                    if (recorder.isCameraOn && recorder.phase != RecordingPhase.PAUSED && !isPomodoroBreak) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -635,6 +696,15 @@ fun RecordScreen(
                     onClick = {
                         if (recorder.phase == RecordingPhase.IDLE) {
                             if (recorder.isCameraOn) {
+                                if (recorder.timerMode != TimerMode.STOPWATCH &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
                                 viewModel.startRecording()
                             }
                         } else {
@@ -655,7 +725,7 @@ fun RecordScreen(
             }
         }
 
-        // 3. Automatic OLED Dimming Overlay ("saving about half the battery")
+        // 3. Hardware Screen Dimming Tap-to-Wake Layer (camera preview remains visible under real hardware brightness dim)
         AnimatedVisibility(
             visible = recorder.isDimmed && recorder.phase == RecordingPhase.RECORDING,
             enter = fadeIn(tween(450)),
@@ -664,37 +734,38 @@ fun RecordScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.96f))
+                    .background(Color.Black.copy(alpha = 0.22f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { viewModel.wakeFromDim() },
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = CircleShape,
+                    color = LatentColors.Surface.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .padding(bottom = 34.dp)
+                        .border(1.dp, LatentColors.BorderStrong.copy(alpha = 0.5f), CircleShape),
+                ) {
                     Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(LatentColors.Recording.copy(alpha = 0.7f))
+                        Icon(
+                            imageVector = Icons.Rounded.Brightness2,
+                            contentDescription = null,
+                            tint = LatentColors.Paper.copy(alpha = 0.72f),
+                            modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = Formatters.formatHms(displaySeconds),
-                            style = LatentText.ClockSerif.copy(fontSize = 44.sp),
-                            color = LatentColors.Paper.copy(alpha = 0.36f),
+                            text = "Screen dimmed · Tap anywhere to wake",
+                            fontFamily = InstrumentSans,
+                            fontSize = 12.sp,
+                            color = LatentColors.Paper.copy(alpha = 0.72f),
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "Tap to wake",
-                        fontFamily = InstrumentSans,
-                        fontSize = 13.sp,
-                        color = LatentColors.Paper.copy(alpha = 0.45f),
-                    )
                 }
             }
         }
@@ -731,6 +802,7 @@ fun RecordScreen(
 @Composable
 private fun RecordingStatusPill(
     isPaused: Boolean,
+    isBreak: Boolean,
     frames: Int,
     isCameraOn: Boolean,
 ) {
@@ -762,13 +834,19 @@ private fun RecordingStatusPill(
                     .background(
                         when {
                             isPaused -> LatentColors.Text2
+                            isBreak -> Color(0xFF85977A).copy(alpha = alpha)
                             isCameraOn -> LatentColors.Recording.copy(alpha = alpha)
                             else -> LatentColors.Accent.copy(alpha = alpha)
                         }
                     )
             )
             Text(
-                text = if (isPaused) "PAUSED" else if (isCameraOn) "REC · ${frames}F" else "TIMER",
+                text = when {
+                    isPaused -> "PAUSED"
+                    isBreak -> "BREAK · CAM OFF"
+                    isCameraOn -> "REC · ${frames}F"
+                    else -> "TIMER"
+                },
                 style = LatentText.MonoLabel,
                 color = LatentColors.Paper,
             )

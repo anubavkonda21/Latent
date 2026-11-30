@@ -1,10 +1,18 @@
 package com.example.latent
 
 import com.example.latent.model.CompetitorMember
+import com.example.latent.model.FocusSession
 import com.example.latent.model.LatentPersistedState
+import com.example.latent.model.PomodoroPhase
+import com.example.latent.model.SessionVisibility
 import com.example.latent.model.TagHourSlice
+import com.example.latent.model.TimerMode
+import com.example.latent.ui.RecorderUiState
+import com.example.latent.ui.RecordingPhase
 import com.example.latent.util.Formatters
+import com.example.latent.util.ReferralLinks
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,5 +56,67 @@ class LatentUnitTest {
         assertTrue(state.sessions.isEmpty())
         assertTrue(state.groups.isEmpty())
         assertEquals(0, state.streakWeeks)
+    }
+
+    @Test
+    fun pomodoroBreak_stopsCameraCaptureWhileRecording() {
+        val focusState = RecorderUiState(
+            phase = RecordingPhase.RECORDING,
+            timerMode = TimerMode.POMODORO,
+            pomodoroPhase = PomodoroPhase.FOCUS,
+            isCameraOn = true,
+        )
+        assertFalse(focusState.isPomodoroBreak)
+        assertTrue(focusState.isCameraCaptureAllowed)
+
+        val breakState = focusState.copy(pomodoroPhase = PomodoroPhase.BREAK)
+        assertTrue(breakState.isPomodoroBreak)
+        assertFalse(breakState.isCameraCaptureAllowed)
+
+        val pausedBreakState = breakState.copy(phase = RecordingPhase.PAUSED)
+        assertFalse(pausedBreakState.isPomodoroBreak)
+        assertFalse(pausedBreakState.isCameraCaptureAllowed)
+    }
+
+    @Test
+    fun referralLinks_generateAndExtractCodesCleanly() {
+        val generated = ReferralLinks.generateCandidateCode()
+        assertTrue(ReferralLinks.isValidReferralCode(generated))
+
+        assertEquals("LAT-7H2K9Q", ReferralLinks.extractReferralCode("lat-7h2k9q"))
+        assertEquals(
+            "LAT-7H2K9Q",
+            ReferralLinks.extractReferralCode("https://latent.app/add?ref=LAT-7H2K9Q"),
+        )
+        assertEquals(
+            "LAT-7H2K9Q",
+            ReferralLinks.extractReferralCode("Add me! Use code LAT-7H2K9Q or tap latent://add?ref=LAT-7H2K9Q"),
+        )
+        assertEquals(null, ReferralLinks.extractReferralCode("@anubav"))
+        assertEquals(
+            "https://latent.app/add?ref=LAT-7H2K9Q",
+            ReferralLinks.buildFriendInviteLink("lat-7h2k9q"),
+        )
+    }
+
+    @Test
+    fun focusSession_multiCategoryDestinationsWorkTogether() {
+        val session = FocusSession(
+            id = "s-1",
+            userHandle = "anubav",
+            avatarColorHex = 0xFFE8C95F,
+            tag = "Coding",
+            tagColorHex = 0xFFC2A24E,
+            durationSeconds = 1800,
+            startedAtMillis = 1_700_000_000_000L,
+            dateLabel = "Today",
+            visibility = SessionVisibility.GROUP,
+            groupId = "grp-1",
+            sharedWithFriends = true,
+            sharedGroupIds = listOf("grp-1", "grp-2"),
+        )
+        assertTrue(session.sharesWithFriends())
+        assertTrue(session.sharesWithGroups())
+        assertEquals(listOf("grp-1", "grp-2"), session.effectiveGroupIds())
     }
 }
