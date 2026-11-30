@@ -1,5 +1,7 @@
 package com.example.latent.ui.screens
 
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,13 +28,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,17 +51,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.latent.camera.VideoExporter
 import com.example.latent.model.FocusSession
 import com.example.latent.model.SessionVisibility
 import com.example.latent.model.StatsTimeframe
@@ -64,6 +80,7 @@ import com.example.latent.ui.theme.InstrumentSans
 import com.example.latent.ui.theme.LatentColors
 import com.example.latent.ui.theme.LatentText
 import com.example.latent.util.Formatters
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -295,12 +312,24 @@ fun TrackScreen(
                     }
 
                     var deleteHistoryTarget by remember { mutableStateOf<FocusSession?>(null) }
+                    var viewHistoryTarget by remember { mutableStateOf<FocusSession?>(null) }
 
                     HistoryGrid(
                         sessions = filtered,
-                        onClickSession = { viewModel.openStudio(it) },
+                        onClickSession = { viewHistoryTarget = it },
                         onDeleteSession = { deleteHistoryTarget = it },
                     )
+
+                    viewHistoryTarget?.let { target ->
+                        HistoryVideoViewerDialog(
+                            session = target,
+                            onDelete = {
+                                viewHistoryTarget = null
+                                deleteHistoryTarget = target
+                            },
+                            onDismiss = { viewHistoryTarget = null },
+                        )
+                    }
 
                     deleteHistoryTarget?.let { target ->
                         AlertDialog(
@@ -902,6 +931,204 @@ private fun HistoryGrid(
                 }
                 repeat(3 - rowItems.size) {
                     Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryVideoViewerDialog(
+    session: FocusSession,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isPlaying by remember { mutableStateOf(true) }
+    var isExporting by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LatentColors.Bg)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(LatentColors.Surface)
+                        .clickable { onDismiss() },
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = LatentColors.Paper)
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = session.visibility.label.uppercase(),
+                        style = LatentText.MonoLabel,
+                        color = LatentColors.Text3,
+                    )
+                    Text(
+                        text = "${session.tag} · ${Formatters.formatHoursMinutes((session.durationSeconds / 60).coerceAtLeast(1))}",
+                        fontFamily = GambarinoSerif,
+                        fontSize = 20.sp,
+                        color = LatentColors.Paper,
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF3A1E1E))
+                        .clickable { onDelete() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete video",
+                        tint = Color(0xFFFF6B6B),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .aspectRatio(9f / 15f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(24.dp))
+                    .clickable { isPlaying = !isPlaying },
+            ) {
+                TimelapsePlaybackSurface(
+                    session = session,
+                    isPlaying = isPlaying,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = LatentColors.Paper)
+                    }
+                }
+            }
+
+            if (session.caption.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = session.caption,
+                    fontSize = 14.sp,
+                    color = LatentColors.Text2,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (isExporting) return@OutlinedButton
+                        isExporting = true
+                        scope.launch {
+                            val res = VideoExporter.exportSessionVideo(
+                                context = context,
+                                session = session,
+                                stickerStyle = session.stickerStyle,
+                                timerOverlayStyle = session.timerOverlayStyle,
+                                trimStartFrac = session.trimStartFrac,
+                                trimEndFrac = session.trimEndFrac,
+                                playbackSpeed = session.playbackSpeed,
+                                saveToGallery = true,
+                            )
+                            isExporting = false
+                            res.onSuccess {
+                                Toast.makeText(context, "Saved to Movies/Latent", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    if (isExporting) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = LatentColors.Accent, strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = LatentColors.Paper, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save MP4", color = LatentColors.Paper, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        if (isExporting) return@Button
+                        isExporting = true
+                        scope.launch {
+                            val res = VideoExporter.exportSessionVideo(
+                                context = context,
+                                session = session,
+                                stickerStyle = session.stickerStyle,
+                                timerOverlayStyle = session.timerOverlayStyle,
+                                trimStartFrac = session.trimStartFrac,
+                                trimEndFrac = session.trimEndFrac,
+                                playbackSpeed = session.playbackSpeed,
+                                saveToGallery = false,
+                            )
+                            isExporting = false
+                            res.onSuccess { exported ->
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, exported.shareUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share Latent timelapse"))
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Share failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LatentColors.Accent,
+                        contentColor = LatentColors.OnAccent,
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    Icon(Icons.Rounded.IosShare, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share Anywhere", fontWeight = FontWeight.Bold)
                 }
             }
         }

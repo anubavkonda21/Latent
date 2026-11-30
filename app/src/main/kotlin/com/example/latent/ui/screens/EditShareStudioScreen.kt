@@ -3,6 +3,7 @@ package com.example.latent.ui.screens
 import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -143,6 +144,12 @@ fun EditShareStudioScreen(
         )
     }
 
+
+    BackHandler {
+        persistEdits(lockAfterSave = true)
+        onClose()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -192,7 +199,8 @@ fun EditShareStudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
+
+    Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
@@ -208,7 +216,8 @@ fun EditShareStudioScreen(
                         )
                     }
 
-                    Box(
+
+    Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(38.dp)
@@ -227,7 +236,8 @@ fun EditShareStudioScreen(
             Spacer(Modifier.height(14.dp))
 
             // 9:16 Live Preview Frame
-            Box(
+
+    Box(
                 modifier = Modifier
                     .fillMaxWidth(0.68f)
                     .aspectRatio(9f / 15f)
@@ -248,7 +258,8 @@ fun EditShareStudioScreen(
                 )
 
                 // Top story progress bar
-                Box(
+
+    Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -257,7 +268,8 @@ fun EditShareStudioScreen(
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.25f)),
                 ) {
-                    Box(
+
+    Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(playbackProgress.coerceIn(0.02f, 1f))
@@ -266,7 +278,8 @@ fun EditShareStudioScreen(
                 }
 
                 if (!isPlaying) {
-                    Box(
+
+    Box(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .size(48.dp)
@@ -335,7 +348,8 @@ fun EditShareStudioScreen(
                     ) {
                         StudioTrayTab.entries.forEachIndexed { idx, tab ->
                             val active = selectedTab == idx
-                            Box(
+
+    Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
@@ -371,7 +385,8 @@ fun EditShareStudioScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier.clickable { stickerStyle = style },
                                     ) {
-                                        Box(
+
+    Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(1.55f)
@@ -421,7 +436,8 @@ fun EditShareStudioScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier.clickable { timerStyle = style },
                                     ) {
-                                        Box(
+
+    Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(1.55f)
@@ -463,7 +479,8 @@ fun EditShareStudioScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 // Filmstrip preview
-                                Box(
+
+    Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(56.dp)

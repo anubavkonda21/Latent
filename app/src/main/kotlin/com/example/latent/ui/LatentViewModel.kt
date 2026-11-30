@@ -330,10 +330,6 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openStudio(session: FocusSession) {
-        _studioSession.value = session
-    }
-
     fun closeStudio() {
         _studioSession.value = null
     }

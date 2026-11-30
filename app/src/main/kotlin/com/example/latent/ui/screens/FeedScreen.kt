@@ -170,7 +170,6 @@ fun FeedScreen(
                     isOwned = session.userUid == currentUserUid,
                     onToggleKudos = { viewModel.repository.toggleKudos(session) },
                     onOpenComments = { commentsTarget = session },
-                    onOpenStudio = { viewModel.openStudio(session) },
                     onDelete = { deleteTarget = session },
                 )
             }
@@ -224,11 +223,8 @@ private fun FeedSessionCard(
     isOwned: Boolean,
     onToggleKudos: () -> Unit,
     onOpenComments: () -> Unit,
-    onOpenStudio: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val canEdit = isOwned && !session.isEditLocked && session.visibility == SessionVisibility.PRIVATE
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = LatentColors.Surface,
@@ -283,8 +279,7 @@ private fun FeedSessionCard(
                 session = session,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(9f / 12.5f)
-                    .clickable(enabled = canEdit) { onOpenStudio() },
+                    .aspectRatio(9f / 12.5f),
             )
 
             if (session.caption.isNotBlank()) {
@@ -377,27 +372,6 @@ private fun FeedSessionCard(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete session",
                             tint = Color(0xFFFF6B6B),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = {
-                            if (canEdit) {
-                                onOpenStudio()
-                            } else {
-                                Toast.makeText(context, "Locked — uploaded videos cannot be edited", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(LatentColors.Control),
-                    ) {
-                        Icon(
-                            imageVector = if (canEdit) Icons.Rounded.Edit else Icons.Rounded.Lock,
-                            contentDescription = if (canEdit) "Edit and share" else "Editing locked",
-                            tint = if (canEdit) LatentColors.Paper else LatentColors.Text3,
                             modifier = Modifier.size(16.dp),
                         )
                     }
