@@ -28,9 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -92,7 +88,6 @@ fun LoginScreen(
     var handleInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var confirmPasswordInput by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
     var localValidationError by remember { mutableStateOf<String?>(null) }
 
     fun navigateBack() {
@@ -102,7 +97,6 @@ fun LoginScreen(
             LoginStep.PASSWORD -> {
                 passwordInput = ""
                 confirmPasswordInput = ""
-                showPassword = false
                 step = LoginStep.HANDLE
             }
             LoginStep.HANDLE -> {
@@ -196,7 +190,7 @@ fun LoginScreen(
                 Spacer(Modifier.height(14.dp))
 
                 Text(
-                    text = "Sign in with Google or your unique @handle and password. Encrypted locally with hardware-backed AES-256-GCM.",
+                    text = "Sign in with Google or your unique @handle and password to open your private focus space.",
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     color = LatentColors.Text2,
@@ -294,7 +288,7 @@ fun LoginScreen(
                 }
 
                 Text(
-                    text = "PRIVATE BY DEFAULT · ENCRYPTED PER-ACCOUNT VAULT",
+                    text = "PRIVATE BY DEFAULT · PER-ACCOUNT STORAGE",
                     style = LatentText.MonoLabel,
                     color = LatentColors.Text3,
                     textAlign = TextAlign.Center,
@@ -480,18 +474,10 @@ fun LoginScreen(
                         },
                         label = { Text("Password") },
                         singleLine = true,
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password",
-                                    tint = LatentColors.Text2,
-                                )
-                            }
-                        },
+                        visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
                             imeAction = if (isCreateAccount) ImeAction.Next else ImeAction.Done,
                         ),
                         colors = authFieldColors(),
@@ -509,9 +495,10 @@ fun LoginScreen(
                             },
                             label = { Text("Confirm password") },
                             singleLine = true,
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
                                 imeAction = ImeAction.Done,
                             ),
                             colors = authFieldColors(),
@@ -533,34 +520,6 @@ fun LoginScreen(
                             fontSize = 12.sp,
                             color = if (status.isStrong) LatentColors.Success else LatentColors.Text3,
                         )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = LatentColors.Surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, LatentColors.Border, RoundedCornerShape(14.dp)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = LatentColors.Accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "PBKDF2-SHA256 (120k) · TLS · Keystore AES-256-GCM",
-                                style = LatentText.MonoLabel.copy(fontSize = 10.sp),
-                                color = LatentColors.Text2,
-                            )
-                        }
                     }
 
                     ErrorBanner(activeError)

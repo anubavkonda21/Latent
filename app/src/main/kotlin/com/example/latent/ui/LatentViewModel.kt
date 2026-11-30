@@ -159,7 +159,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                 LatentSecurity.deriveHardenedAuthKey(clean, passwordChars)
             }.getOrElse {
                 _isSigningIn.value = false
-                _authError.value = it.message ?: "Encryption error."
+                _authError.value = "Unable to verify credentials. Check your handle and try again."
                 return@launch
             }
             val res = authManager.signInWithHandlePassword(clean, derivedSecret)
@@ -213,7 +213,7 @@ class LatentViewModel(application: Application) : AndroidViewModel(application) 
                 LatentSecurity.deriveHardenedAuthKey(clean, passwordChars)
             }.getOrElse {
                 _isSigningIn.value = false
-                _authError.value = it.message ?: "Encryption error."
+                _authError.value = "Unable to verify credentials. Check your handle and try again."
                 return@launch
             }
             val res = authManager.createHandlePasswordAccount(clean, derivedSecret) {

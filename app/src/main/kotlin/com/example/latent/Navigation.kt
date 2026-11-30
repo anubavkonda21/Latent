@@ -83,6 +83,23 @@ fun MainNavigation(
     val isSigningIn by viewModel.isSigningIn.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
 
+    // Block screenshots, screen recording, and recents previews during Login & Onboarding
+    val authContext = LocalContext.current
+    val protectAuthWindow = currentUser == null || !persistedState.onboardingCompleted
+    DisposableEffect(authContext, protectAuthWindow) {
+        val win = authContext.findActivity()?.window
+        if (win != null) {
+            if (protectAuthWindow) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        onDispose {
+            authContext.findActivity()?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     if (currentUser == null) {
         LoginScreen(
             isSigningIn = isSigningIn,

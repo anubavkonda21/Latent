@@ -560,7 +560,8 @@ service cloud.firestore {
 
       // Mutual friends links under {uid}
       match /friends/{friendUid} {
-        allow read: if isOwner(uid);
+        allow get: if isOwner(uid) || isOwner(friendUid);
+        allow list: if isOwner(uid);
         allow create: if isAuthenticated() &&
           isValidFriendLink(request.resource.data, uid, friendUid) &&
           (isOwner(uid) || isOwner(friendUid)) &&

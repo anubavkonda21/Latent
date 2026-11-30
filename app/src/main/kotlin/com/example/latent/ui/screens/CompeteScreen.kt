@@ -37,9 +37,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,13 +76,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.latent.model.CompetitorMember
 import com.example.latent.model.FriendLiveStatus
-import com.example.latent.model.FriendProfile
 import com.example.latent.model.StudyGroup
 import com.example.latent.ui.LatentViewModel
 import com.example.latent.ui.RecordingPhase
-import com.example.latent.ui.components.AddFriendSheet
 import com.example.latent.ui.components.NudgeToastBanner
-import com.example.latent.ui.components.RemoveFriendDialog
 import com.example.latent.ui.components.UserAvatarBadge
 import com.example.latent.ui.theme.CommitMono
 import com.example.latent.ui.theme.GambarinoSerif
@@ -107,9 +102,7 @@ fun CompeteScreen(
 
     var showCreateGroupSheet by remember { mutableStateOf(false) }
     var showJoinGroupSheet by remember { mutableStateOf(false) }
-    var showAddFriendSheet by remember { mutableStateOf(false) }
     var deleteGroupTarget by remember { mutableStateOf<StudyGroup?>(null) }
-    var removeFriendTarget by remember { mutableStateOf<FriendProfile?>(null) }
 
     val activeGroup = remember(persisted.groups, persisted.activeGroupId) {
         persisted.groups.find { it.id == persisted.activeGroupId } ?: persisted.groups.firstOrNull()
@@ -143,7 +136,7 @@ fun CompeteScreen(
     ) {
         item {
             Column {
-                Text("FRIENDS & GROUPS", style = LatentText.MonoLabel, color = LatentColors.Text3)
+                Text("STUDY GROUPS", style = LatentText.MonoLabel, color = LatentColors.Text3)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "See who’s locked in.",
@@ -165,30 +158,6 @@ fun CompeteScreen(
         // Live now card
         item {
             LiveNowCard(liveUsers = combinedLive)
-        }
-
-        // Make Friends, Share Link & Unique Referral Code card
-        item {
-            FriendsAndReferralCard(
-                userHandle = persisted.userHandle,
-                referralCode = persisted.referralCode,
-                friends = persisted.friends,
-                onAddFriend = { showAddFriendSheet = true },
-                onCopyCode = {
-                    if (persisted.referralCode.isNotBlank()) {
-                        ReferralLinks.copyText(context, "Referral Code", persisted.referralCode)
-                        viewModel.repository.showTransientBanner(
-                            persisted.userHandle,
-                            "Referral code ${persisted.referralCode} copied",
-                        )
-                    }
-                },
-                onShareLink = {
-                    ReferralLinks.shareInviteLink(context, persisted.userHandle, persisted.referralCode)
-                },
-                onNudgeFriend = { friend -> viewModel.repository.nudgeFriend(friend) },
-                onRemoveFriend = { friend -> removeFriendTarget = friend },
-            )
         }
 
         // Group switcher & actions row
@@ -423,202 +392,6 @@ fun CompeteScreen(
             },
             onDismiss = { showJoinGroupSheet = false },
         )
-    }
-
-    if (showAddFriendSheet) {
-        AddFriendSheet(
-            userHandle = persisted.userHandle,
-            referralCode = persisted.referralCode,
-            viewModel = viewModel,
-            onDismiss = { showAddFriendSheet = false },
-        )
-    }
-
-    RemoveFriendDialog(
-        target = removeFriendTarget,
-        onConfirm = { target ->
-            viewModel.repository.removeFriend(target.uid)
-            removeFriendTarget = null
-        },
-        onDismiss = { removeFriendTarget = null },
-    )
-}
-
-@Composable
-private fun FriendsAndReferralCard(
-    userHandle: String,
-    referralCode: String,
-    friends: List<FriendProfile>,
-    onAddFriend: () -> Unit,
-    onCopyCode: () -> Unit,
-    onShareLink: () -> Unit,
-    onNudgeFriend: (FriendProfile) -> Unit,
-    onRemoveFriend: (FriendProfile) -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = LatentColors.Surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, LatentColors.Border, RoundedCornerShape(24.dp)),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("FRIENDS · ${friends.size}", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Text(
-                        text = if (friends.isEmpty()) "Invite friends to focus" else "Your focus circle",
-                        fontFamily = GambarinoSerif,
-                        fontSize = 21.sp,
-                        color = LatentColors.Paper,
-                    )
-                }
-            }
-
-            // Primary Make Friends + Share Invite Link action row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onAddFriend,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LatentColors.Accent,
-                        contentColor = LatentColors.OnAccent,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add friend", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = onShareLink,
-                    enabled = referralCode.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.IosShare, contentDescription = null, tint = LatentColors.Accent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share link", color = LatentColors.Paper, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
-                }
-            }
-
-            // Unique personal referral code bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(LatentColors.Control.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
-                    .border(1.dp, LatentColors.BorderStrong, RoundedCornerShape(14.dp))
-                    .clickable(enabled = referralCode.isNotBlank(), onClick = onCopyCode)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("YOUR UNIQUE REFERRAL CODE", style = LatentText.MonoLabel, color = LatentColors.Text3)
-                    Text(
-                        text = referralCode.ifBlank { "Generating..." },
-                        fontFamily = CommitMono,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = LatentColors.Accent,
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy referral code", tint = LatentColors.Text2, modifier = Modifier.size(15.dp))
-                    Text("Copy", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LatentColors.Paper)
-                }
-            }
-
-            if (friends.isEmpty()) {
-                Text(
-                    text = "Share your link or referral code with friends so you can see when they're recording live and share Friends-only sessions.",
-                    fontSize = 12.sp,
-                    color = LatentColors.Text2,
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    friends.forEach { friend ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(LatentColors.Bg.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                .border(1.dp, LatentColors.Border, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            UserAvatarBadge(
-                                handle = friend.handle,
-                                colorHex = friend.avatarColorHex,
-                                size = 34.dp,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "@${friend.handle}",
-                                    fontFamily = InstrumentSans,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = LatentColors.Paper,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (friend.isLive) {
-                                        "Live · ${friend.liveTag ?: "Focusing"}"
-                                    } else {
-                                        "${friend.streakWeeks}d streak"
-                                    },
-                                    style = LatentText.MonoLabel,
-                                    color = if (friend.isLive) Color(0xFF4ADE80) else LatentColors.Text3,
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = LatentColors.Control,
-                                modifier = Modifier
-                                    .border(1.dp, LatentColors.BorderStrong, CircleShape)
-                                    .clickable { onNudgeFriend(friend) },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Bolt, contentDescription = "Nudge", tint = LatentColors.Accent, modifier = Modifier.size(13.dp))
-                                    Text("Nudge", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = LatentColors.Paper)
-                                }
-                            }
-                            IconButton(
-                                onClick = { onRemoveFriend(friend) },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove friend",
-                                    tint = LatentColors.Text3,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
